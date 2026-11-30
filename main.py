@@ -164,7 +164,7 @@ def _render_edit_form(selected_row, db_id, key_prefix=""):
     """Form "Edit Selected Batch Values": modifica i dati del coil e (facoltativo) carica il certificato."""
     kp = key_prefix
     with st.form(key=f"{kp}edit_form_{db_id}"):
-        new_grade = st.text_input("Grade", value=str(selected_row.get("grade", "")))
+        new_grade = _grade_select("Grade", current=selected_row.get("grade", ""), key=f"{kp}edit_grade_{db_id}")   # [CLAUDE FIX GR1]
         # [CLAUDE FIX B3] valori iniziali letti con _safe_num(): un campo vuoto (NULL) non viene più riscritto come NaN
         new_thickness = st.number_input("Thickness [mm]", value=_safe_num(selected_row.get("thickness")), step=0.1)
         new_yield = st.number_input("Yield Stress [MPa]", value=_safe_num(selected_row.get("yield_mpa")), step=5.0)
@@ -189,7 +189,11 @@ def _render_edit_form(selected_row, db_id, key_prefix=""):
             key=f"{kp}cert_file_{db_id}"
         )
 
-        if st.form_submit_button("💾 Save Changes", width="stretch"):
+        submitted_edit = st.form_submit_button("💾 Save Changes", width="stretch")
+        if submitted_edit and not new_grade:
+            # [CLAUDE FIX GR1] "Altro" scelto senza scrivere il nome: non si salva un grade vuoto
+            st.error(f"Grade mancante: scegli un acciaio dall'elenco oppure scrivi il nome nel campo '{GRADE_OTHER}'.")
+        elif submitted_edit:
             # [CLAUDE FIX C1] Prima compariva "Batch updated successfully!" anche se l'upload falliva,
             # e lo st.rerun() cancellava subito il messaggio di errore. Ora si controlla l'esito.
             cert_ok = update_cloud_material(
@@ -1188,6 +1192,47 @@ EN10149_2 = {
     "S900MC": {"reh": 900, "rm": (930, 1200), "t_max": 10},
     "S960MC": {"reh": 960, "rm": (980, 1250), "t_max": 10},
 }
+
+# [CLAUDE FIX GR1] -------------------------------------------------------------------------------------------------
+# ELENCO A DISCESA DEGLI ACCIAI (richiesta utente 30/11/2026): nel Manual Form e nel form Edit il grade non si scrive
+# più a mano (errori di battitura -> coil non raggruppati, filtri e controllo Cert vs EN che non li riconoscono)
+# ma si sceglie da un elenco costruito dalle tabelle di norma qui sopra:
+#   - UNI EN 10025-2: grado + sottogrado ammesso (S235JR, S235J0, ... S500J0, E295, E335, E360);
+#   - UNI EN 10149-2: S315MC ... S960MC.
+# Per aggiungere un acciaio basta aggiungerlo alle tabelle EN10025_2 / EN10149_2 (compare da solo nell'elenco).
+# Decisione utente: voce "Altro (fuori norma)" per acciai non in elenco, con il nome scritto in un campo apposito
+# (il riquadro Cert vs EN mostrerà "⚪ grado non in tabella").
+GRADE_OTHER = "Altro (fuori norma)"
+STEEL_GRADE_OPTIONS = (
+    [g + sub for g, d in EN10025_2.items() for sub in d["sub"]] + list(EN10149_2.keys())
+)
+
+def _grade_norm(name):
+    """Nome del grado confrontabile: maiuscolo, senza spazi e trattini."""
+    return str(name or "").upper().replace(" ", "").replace("-", "")
+
+def _grade_select(label, current="", key=None):
+    """Elenco a discesa del grade + campo per "Altro". Restituisce il grade scelto (stringa, "" se non scelto).
+    current: grade già salvato (form Edit): se è in elenco viene preselezionato, altrimenti si preseleziona
+    "Altro" con il nome attuale nel campo (nulla va perso, es. "S355J2+N")."""
+    options = STEEL_GRADE_OPTIONS + [GRADE_OTHER]
+    cur = "" if current is None or str(current).strip().lower() in ("", "none", "nan") else str(current).strip()
+    norm_map = {_grade_norm(g): i for i, g in enumerate(STEEL_GRADE_OPTIONS)}
+    if not cur:
+        index, other_value = None, ""
+    elif _grade_norm(cur) in norm_map:
+        index, other_value = norm_map[_grade_norm(cur)], ""
+    else:
+        index, other_value = len(options) - 1, cur
+    choice = st.selectbox(label, options=options, index=index, placeholder="Scegli l'acciaio…",
+                          key=f"{key}_sel" if key else None)
+    # dentro un form il campo non può comparire/sparire al cambio di scelta: è sempre visibile, usato solo con "Altro"
+    other = st.text_input(f"Grade fuori elenco (solo con '{GRADE_OTHER}')", value=other_value,
+                          key=f"{key}_other" if key else None)
+    if choice == GRADE_OTHER:
+        return other.strip()
+    return choice or ""
+# [END CLAUDE FIX GR1] ---------------------------------------------------------------------------------------------
 
 
 def get_en_limits(grade, thickness):
@@ -2767,7 +2812,7 @@ elif st.session_state.current_page == "PROD_HUB":
             with st.form(f"prod_form_manual_{st.session_state.manual_form_ver}", clear_on_submit=False):
                 ca, cb = st.columns(2)
                 with ca:
-                    grade = st.text_input("1. Material Grade / Name", value="")
+                    grade = _grade_select("1. Material Grade / Name")   # [CLAUDE FIX GR1] elenco a discesa (prima testo libero)
                     thickness = st.number_input("2. Thickness [mm]", value=None, step=0.1)
                     sig_yield = st.number_input("3. Yield Stress σ_yield [MPa]", value=None, step=5.0)
                     sig_fail = st.number_input("4. Ultimate Stress σ_uts [MPa]", value=None, step=5.0)
