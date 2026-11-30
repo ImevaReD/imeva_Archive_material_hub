@@ -952,22 +952,127 @@ def update_cloud_material(
 #########################################################################################################################################################
 ##############################################  REGULATORY COMPLIANCE HELPER FUNCTIONS ##################################################################
 
+# [CLAUDE FIX B16] -------------------------------------------------------------------------------------------------
+# Limiti di norma per il riquadro informativo "Cert vs EN" dell'R&D Deck (NON influisce sulla verifica di
+# laboratorio B2 né sul passaggio in R&D A3).
+# Prima: get_en10025_limits riconosceva solo "S355", "S275", "S500" cercando un pezzo di testo nel nome; ogni altro
+# grado veniva trattato come S235; gli acciai S…MC (EN 10149-2) venivano confusi con la EN 10025; si controllava
+# solo lo snervamento. Ora (decisione utente 30/11/2026):
+#   - tutti i gradi della UNI EN 10025-2 e della UNI EN 10149-2, riconosciuti con il nome completo;
+#   - controllo di snervamento minimo ReH e intervallo di resistenza Rm in funzione dello spessore;
+#   - allungamento NON controllato (scelta utente);
+#   - grado non in tabella / spessore fuori norma -> "⚪" invece di un confronto sbagliato.
+# !!! VALORI DA CONFRONTARE CON LE NORME IN POSSESSO DELL'AZIENDA (edizioni vigenti) prima di considerarli
+#     definitivi. Le voci con "verificare": True sono quelle con maggiore incertezza. Le tabelle sono l'unico punto
+#     da modificare per correggere o aggiungere valori.
+
+# --- UNI EN 10025-2 (acciai non legati per impieghi strutturali) ---------------------------------------------------
+# ReH minimo [MPa] per classi di spessore: limiti superiori delle classi in mm
+EN10025_REH_T = [16, 40, 63, 80, 100, 150, 200, 250]
+# Rm [MPa] per classi di spessore: (spessore max della classe, Rm min, Rm max); la prima classe è t < 3 mm
+EN10025_RM_T = [3, 100, 150, 250]
+EN10025_2 = {
+    #  grado  sottogradi ammessi          ReH per classe di spessore                    Rm per classe (<3 / 3-100 / 100-150 / 150-250)
+    "S235": {"sub": ("JR", "J0", "J2"),       "reh": [235, 225, 215, 215, 215, 195, 185, 175], "rm": [(360, 510), (360, 510), (350, 500), (340, 490)]},
+    "S275": {"sub": ("JR", "J0", "J2"),       "reh": [275, 265, 255, 245, 235, 225, 215, 205], "rm": [(430, 580), (410, 560), (400, 540), (380, 540)]},
+    "S355": {"sub": ("JR", "J0", "J2", "K2"), "reh": [355, 345, 335, 325, 315, 295, 285, 275], "rm": [(510, 680), (470, 630), (450, 600), (450, 600)]},
+    "S460": {"sub": ("JR", "J0", "J2", "K2"), "reh": [460, 440, 420, 400, 390],                "rm": [(550, 720), (540, 720)], "verificare": True},
+    "S500": {"sub": ("J0",),                  "reh": [500, 480, 460, 450, 450],                "rm": [(580, 760), (580, 760)], "verificare": True},
+    "E295": {"sub": ("",),                    "reh": [295, 285, 275, 265, 255, 245, 235, 225], "rm": [(490, 660), (470, 610), (450, 610), (440, 610)]},
+    "E335": {"sub": ("",),                    "reh": [335, 325, 315, 305, 295, 275, 265, 255], "rm": [(590, 770), (570, 710), (550, 710), (540, 710)]},
+    "E360": {"sub": ("",),                    "reh": [360, 355, 345, 335, 325, 305, 295, 285], "rm": [(690, 900), (670, 830), (650, 830), (640, 830)]},
+}
+
+# --- UNI EN 10149-2 (laminati piani a caldo per formatura a freddo, stato termomeccanico "MC") --------------------
+# reh: ReH minimo; reh_over8: ReH per spessori > 8 mm (solo dove diverso); rm: (min, max); t_max: spessore max [mm]
+EN10149_2 = {
+    "S315MC": {"reh": 315, "rm": (390, 510),  "t_max": 20},
+    "S355MC": {"reh": 355, "rm": (430, 550),  "t_max": 20},
+    "S420MC": {"reh": 420, "rm": (480, 620),  "t_max": 20},
+    "S460MC": {"reh": 460, "rm": (520, 670),  "t_max": 20},
+    "S500MC": {"reh": 500, "rm": (550, 700),  "t_max": 20},
+    "S550MC": {"reh": 550, "rm": (600, 760),  "t_max": 20},
+    "S600MC": {"reh": 600, "rm": (650, 820),  "t_max": 20, "verificare": True},
+    "S650MC": {"reh": 650, "reh_over8": 630, "rm": (700, 880), "t_max": 20, "verificare": True},
+    "S700MC": {"reh": 700, "reh_over8": 680, "rm": (750, 950), "t_max": 20, "verificare": True},
+    "S900MC": {"reh": 900, "rm": (930, 1200), "t_max": 10, "verificare": True},
+    "S960MC": {"reh": 960, "rm": (980, 1250), "t_max": 10, "verificare": True},
+}
+
+
+def get_en_limits(grade, thickness):
+    """Restituisce (limiti, motivo). limiti = {"norma","grado","min_yield","min_uts","max_uts","verificare"};
+    se il grado non è in tabella o lo spessore è fuori norma: (None, motivo)."""
+    import re
+    g = str(grade or "").upper().replace(" ", "").replace("-", "")
+    g = g.split("+")[0]                      # toglie lo stato di fornitura (+AR, +N, ...)
+    try:
+        t = float(thickness)
+    except (TypeError, ValueError):
+        return None, "spessore mancante"
+    if np.isnan(t) or t <= 0:
+        return None, "spessore mancante"
+
+    # EN 10149-2: S...MC (controllato per primo: "S355MC" contiene anche "S355")
+    m = re.match(r"^S(\d{3})MC", g)
+    if m:
+        key = f"S{m.group(1)}MC"
+        d = EN10149_2.get(key)
+        if d is None:
+            return None, f"{key} non presente nella EN 10149-2"
+        if t > d["t_max"]:
+            return None, f"{key}: spessore {t:g} mm oltre il massimo di norma ({d['t_max']} mm)"
+        reh = d.get("reh_over8", d["reh"]) if t > 8 else d["reh"]
+        return {"norma": "EN 10149-2", "grado": key, "min_yield": reh, "min_uts": d["rm"][0], "max_uts": d["rm"][1],
+                "verificare": d.get("verificare", False)}, ""
+
+    # EN 10025-2: S235/S275/S355/S460/S500 (+ sottogrado JR/J0/J2/K2) ed E295/E335/E360
+    m = re.match(r"^(S235|S275|S355|S460|S500|E295|E335|E360)(JR|J0|J2|K2)?(?![0-9])", g)
+    if m:
+        base, sub = m.group(1), m.group(2) or ""
+        d = EN10025_2[base]
+        if sub and sub not in d["sub"]:
+            return None, f"{base}{sub} non previsto dalla EN 10025-2"
+        reh = next((v for lim, v in zip(EN10025_REH_T, d["reh"]) if t <= lim), None)
+        if t < 3:
+            rm = d["rm"][0]
+        else:
+            rm = next((v for lim, v in zip(EN10025_RM_T[1:], d["rm"][1:]) if t <= lim), None)
+        if reh is None or rm is None:
+            return None, f"{base}{sub}: spessore {t:g} mm fuori dalla tabella"
+        return {"norma": "EN 10025-2", "grado": f"{base}{sub}" if sub else base, "min_yield": reh,
+                "min_uts": rm[0], "max_uts": rm[1], "verificare": d.get("verificare", False)}, ""
+
+    return None, f"grado '{grade}' non in tabella (EN 10025-2 / EN 10149-2)"
+
+
+def cert_vs_en_badge(grade, thickness, cert_yield, cert_uts):
+    """Testo del riquadro "Cert vs EN": confronto dei valori del CERTIFICATO con ReH min e intervallo Rm della norma."""
+    lim, why = get_en_limits(grade, thickness)
+    if lim is None:
+        return f"⚪ {why}"
+    cy, cu = _safe_num(cert_yield), _safe_num(cert_uts)
+    if cy <= 0 or cu <= 0:
+        return f"⚪ {lim['norma']} {lim['grado']}: valori del certificato mancanti"
+    flag = " (*valori da confermare)" if lim["verificare"] else ""
+    problems = []
+    if cy < lim["min_yield"]:
+        problems.append(f"ReH {cy:.0f} < {lim['min_yield']}")
+    if not (lim["min_uts"] <= cu <= lim["max_uts"]):
+        problems.append(f"Rm {cu:.0f} fuori {lim['min_uts']}–{lim['max_uts']}")
+    if problems:
+        return f"⚠️ {lim['norma']} {lim['grado']}: " + "; ".join(problems) + flag
+    return (f"✅ {lim['norma']} {lim['grado']} (ReH ≥ {lim['min_yield']}, Rm {lim['min_uts']}–{lim['max_uts']})" + flag)
+
+
 def get_en10025_limits(grade, thickness):
-    """Evaluates standard EN 10025 structural limits based on grade and thickness."""
-    clean_grade = str(grade).upper().replace("JR", "").strip()
-    if "S355" in clean_grade:
-        y = 355 if thickness <= 16.0 else 345
-        uts_min, uts_max = 470, 630
-    elif "S275" in clean_grade:
-        y = 275 if thickness <= 16.0 else 265
-        uts_min, uts_max = 410, 560
-    elif "S500" in clean_grade:
-        y = 500 if thickness <= 16.0 else 490
-        uts_min, uts_max = 590, 720
-    else:
-        y = 235 if thickness <= 16.0 else 225
-        uts_min, uts_max = 360, 510
-    return {"min_yield": y, "min_uts": uts_min, "max_uts": uts_max}
+    """[CLAUDE FIX B16] Mantenuta per compatibilità: usa la nuova tabella; se il grado non è riconosciuto
+    restituisce limiti nulli (prima restituiva i limiti S235)."""
+    lim, _ = get_en_limits(grade, thickness)
+    if lim is None:
+        return {"min_yield": None, "min_uts": None, "max_uts": None}
+    return {"min_yield": lim["min_yield"], "min_uts": lim["min_uts"], "max_uts": lim["max_uts"]}
+# [END CLAUDE FIX B16] ---------------------------------------------------------------------------------------------
 
 
 def determine_status(row):
@@ -1462,8 +1567,6 @@ elif st.session_state.current_page == "RD_DECK":
             st.warning("No materials match the current sidebar filter limits.")
         else:
             for mat_id, info in filtered_materials.items():
-                limits = get_en10025_limits(info["grade"], info["thickness"])
-                is_compliant = info["cert_yield_MPa"] >= limits["min_yield"]
                 
                 rem_len = info["rd_remaining_length_mm"]
                 rem_weight = info["rd_remaining_weight_kg"]
@@ -1471,7 +1574,8 @@ elif st.session_state.current_page == "RD_DECK":
                 # [CLAUDE FIX A1b] Prima il badge "❌ Non-Compliant" indicava SOLO che lo yield del certificato è sotto
                 # il minimo EN 10025 (get_en10025_limits) e veniva confuso con lo stato "Non conforme" di laboratorio.
                 # Ora i due concetti sono separati: "Quality" = esito prove lab, "Cert vs EN" = controllo certificato.
-                status_badge = "✅ Cert ≥ EN min" if is_compliant else f"⚠️ Cert yield < EN min ({limits['min_yield']} MPa)"
+                # [CLAUDE FIX B16] confronto certificato vs norma (EN 10025-2 / EN 10149-2): ReH min e intervallo Rm
+                status_badge = cert_vs_en_badge(info["grade"], info["thickness"], info["cert_yield_MPa"], info["cert_uts_MPa"])
                 location_badge = "🔬 In R&D" if info.get("in_rd") else "🏭 In Produzione"
                 st.markdown(
                     f"**Status:** {info.get('quality_status')} | {location_badge} | **Cert vs EN:** {status_badge} | "
