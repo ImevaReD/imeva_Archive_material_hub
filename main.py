@@ -1074,6 +1074,39 @@ def get_en10025_limits(grade, thickness):
     return {"min_yield": lim["min_yield"], "min_uts": lim["min_uts"], "max_uts": lim["max_uts"]}
 # [END CLAUDE FIX B16] ---------------------------------------------------------------------------------------------
 
+# [CLAUDE FIX LR1] -------------------------------------------------------------------------------------------------
+# Richiesta utente: in R&D evidenziare in ROSSO i valori di laboratorio inferiori a quelli del certificato
+# (caso tipico: stato "Conditionally Verified", valori sotto il certificato ma entro la tolleranza).
+# Il confronto è sempre laboratorio vs certificato; un valore di laboratorio uguale o superiore resta normale.
+LAB_LOW_COLOR = "#D32F2F"   # rosso usato per evidenziare
+
+def _lab_is_low(lab_value, cert_value):
+    """True se il valore di laboratorio è presente e inferiore al valore del certificato (presente e > 0)."""
+    try:
+        lv, cv = float(lab_value), float(cert_value)
+    except (TypeError, ValueError):
+        return False
+    if np.isnan(lv) or np.isnan(cv) or cv <= 0:
+        return False
+    return lv < cv
+
+def _card_title_html(info):
+    """Titolo della card R&D come prima ([Cert: YS, UTS | Lab: YS, UTS]) con i valori Lab bassi in rosso."""
+    import html as _html
+    def _lab_html(lab_v, cert_v):
+        if lab_v is None:
+            return "-"
+        txt = f"{float(lab_v):.0f}"
+        if _lab_is_low(lab_v, cert_v):
+            return f'<span style="color:{LAB_LOW_COLOR};font-weight:700;">{txt}▼</span>'
+        return txt
+    lab_y = _lab_html(info.get("lab_yield_MPa"), info.get("cert_yield_MPa"))
+    lab_u = _lab_html(info.get("lab_uts_MPa"), info.get("cert_uts_MPa"))
+    prefix = _html.escape(str(info.get("title_prefix") or ""))
+    return (f'<h4 style="margin:0;"><code>{prefix} [Cert: {float(info.get("cert_yield_MPa") or 0):.0f}, '
+            f'{float(info.get("cert_uts_MPa") or 0):.0f} | Lab: {lab_y}, {lab_u}]</code></h4>')
+# [END CLAUDE FIX LR1] ---------------------------------------------------------------------------------------------
+
 
 def determine_status(row):
     """Determines the display status of a batch, prioritizing formal lab verification."""
@@ -1380,6 +1413,7 @@ elif st.session_state.current_page == "RD_DECK":
                 "id": mat_id,
                 "seq_id": seq_id,
                 "display_name": display_label,
+                "title_prefix": f"{grade_str}-SP{thick_val:.1f}-{lotto_str} (ID #{seq_id})",   # [CLAUDE FIX LR1] per il titolo colorato
                 "grade": grade_str,
                 "thickness": thick_val,
                 "cert_yield_MPa": cert_sy,
@@ -1586,7 +1620,11 @@ elif st.session_state.current_page == "RD_DECK":
                 with card_col1:
                     title_col, prev_col = st.columns([4, 1])
                     with title_col:
-                        st.markdown(f"#### `{info['display_name']}`")
+                        # [CLAUDE FIX LR1] titolo con i valori di laboratorio inferiori al certificato in rosso (▼)
+                        st.markdown(_card_title_html(info), unsafe_allow_html=True)
+                        if _lab_is_low(info.get("lab_yield_MPa"), info.get("cert_yield_MPa")) or \
+                           _lab_is_low(info.get("lab_uts_MPa"), info.get("cert_uts_MPa")):
+                            st.caption(f":red[▼ valore di laboratorio inferiore al certificato] — {info.get('lab_source') or ''}")
                     with prev_col:
                         cert_url = info.get("datasheet")
                         if cert_url:
@@ -1728,8 +1766,20 @@ elif st.session_state.current_page == "RD_DECK":
                          for i, t in enumerate(_lab["tests"])]
                 _avg = _lab.get("avg", {})
                 _rows.append({"Prova": "Media", "Yield [MPa]": _avg.get("yield_mpa"), "UTS [MPa]": _avg.get("uts_mpa"), "A [%]": _avg.get("elong_pct")})
-                st.dataframe(pd.DataFrame(_rows), use_container_width=True, hide_index=True)
-                st.caption(f"Esito: {_lab.get('result', '-')} | Data verifica: {_lab.get('date', '-')}")
+                # [CLAUDE FIX LR1] riga di riferimento del certificato + valori di laboratorio inferiori in rosso
+                _cert_ref = {"Yield [MPa]": mat_info.get("cert_yield_MPa"), "UTS [MPa]": mat_info.get("cert_uts_MPa"),
+                             "A [%]": mat_info.get("cert_elong_pct")}
+                _rows.append({"Prova": "Certificato", **_cert_ref})
+                _df_lab = pd.DataFrame(_rows)
+                def _style_lab_row(r):
+                    if r["Prova"] == "Certificato":
+                        return ["font-style: italic; color: #555;"] * len(r)
+                    return ["" if c == "Prova" or not _lab_is_low(r[c], _cert_ref.get(c))
+                            else f"color: {LAB_LOW_COLOR}; font-weight: 700;" for c in r.index]
+                st.dataframe(_df_lab.style.apply(_style_lab_row, axis=1).format(precision=1),
+                             use_container_width=True, hide_index=True)
+                st.caption(f"Esito: {_lab.get('result', '-')} | Data verifica: {_lab.get('date', '-')} | "
+                           f"in rosso: valori di laboratorio inferiori al certificato")
             else:
                 st.info("Nessuna prova di trazione salvata per questo coil (Production Hub → Quality Verification Hub).")
 
