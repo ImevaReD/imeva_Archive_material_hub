@@ -230,14 +230,10 @@ def open_coil_management_dialog(grade, thick, length, group_rows):
     st.write(f"### 📦 Selected Group: **{grade} | {thick} mm | W {length:.0f} mm**")   # [CLAUDE FIX W1] W = larghezza
     st.markdown("Select a specific coil/lotto from this group to manage or split:")
     
-    sorted_full_df = prod_df.sort_values(by="id").reset_index(drop=True)
-    
     coil_options = {}
     for _, row in group_rows.iterrows():
         db_id = int(row['id'])
-        
-        match_idx = sorted_full_df[sorted_full_df['id'] == db_id].index
-        seq_id = int(match_idx[0] + 1) if not match_idx.empty else db_id
+        seq_id = db_id   # [CLAUDE FIX B8] ID # = numero del coil nel database (colonna id): fisso, uguale in tutta l'app (prima: posizione nell'elenco, cambiava)
         
         father = row.get('lotto_number', '')
         son = row.get('lotto_figlio', '')
@@ -1524,9 +1520,9 @@ elif st.session_state.current_page == "RD_DECK":
 
     combined_materials = {}
     if not sq_rd_df.empty:
-        # Match Production Hub's exact sorting and indexing sequence after weight filtering
+        # Stesso ordinamento del Production Hub (per id); [CLAUDE FIX B8] ID # = id del database in entrambe le sezioni
         rd_storage_df = sq_rd_df.sort_values(by="id").reset_index(drop=True).copy()
-        rd_storage_df['seq_id'] = rd_storage_df.index + 1
+        rd_storage_df['seq_id'] = rd_storage_df['id'].astype(int)   # [CLAUDE FIX B8] ID # = numero del coil nel database (colonna id): fisso, uguale in tutta l'app (prima: posizione nell'elenco, cambiava)
         
         # [CLAUDE FIX A1b] -------------------------------------------------------------------------------------
         # Prima: venivano nascosti TUTTI i coil senza Component Code il cui lotto_number coincideva con il lotto
@@ -2330,7 +2326,7 @@ elif st.session_state.current_page == "PROD_HUB":
         prod_df = prod_df[prod_df['calc_weight_kg'] > 0.001]
     if not prod_df.empty:
         temp_storage_df = prod_df.sort_values(by="id").reset_index(drop=True).copy()
-        temp_storage_df['seq_id'] = temp_storage_df.index + 1
+        temp_storage_df['seq_id'] = temp_storage_df['id'].astype(int)   # [CLAUDE FIX B8] ID # = numero del coil nel database (colonna id): fisso, uguale in tutta l'app (prima: posizione nell'elenco, cambiava)
         
         # [CLAUDE FIX B4] -------------------------------------------------------------------------------------
         # Prima: venivano esclusi dal Warehouse TUTTI i coil il cui lotto_number coincideva con il lotto di un
@@ -2453,7 +2449,7 @@ elif st.session_state.current_page == "PROD_HUB":
             with qv_col1:
                 st.markdown(" Select Batch")
                 temp_qv_df = prod_df.sort_values(by="id").reset_index(drop=True)
-                temp_qv_df['seq_id'] = temp_qv_df.index + 1
+                temp_qv_df['seq_id'] = temp_qv_df['id'].astype(int)   # [CLAUDE FIX B8] ID # = numero del coil nel database (colonna id): fisso, uguale in tutta l'app (prima: posizione nell'elenco, cambiava)
                 qv_options = {}
                 for _, r in temp_qv_df.iterrows():
                     seq_id = int(r["seq_id"])
@@ -2461,6 +2457,11 @@ elif st.session_state.current_page == "PROD_HUB":
                     g_name = str(r.get("grade", ""))
                     l_num = str(r.get("lotto_number", ""))
                     l_label = l_num if l_num != "None" and l_num != "" else f"DB-{real_db_id}"
+                    # [CLAUDE FIX B8] anche il Component Code (come nel menu Actions): prima i figli dello split
+                    # comparivano tutti come "Lotto: <padre>" e non si distinguevano
+                    l_son = str(r.get("lotto_figlio") or "").strip()
+                    if l_son and l_son != "None":
+                        l_label = f"{l_label} → {l_son}" if l_num not in ("", "None") else l_son
                     qv_options[f"ID #{seq_id} | {g_name} | Lotto: {l_label}"] = real_db_id
                 selected_qv_label = st.selectbox("Choose Coil for Lab Verification", options=list(qv_options.keys()), key="qv_batch_select")
                 selected_qv_id = qv_options[selected_qv_label]
@@ -2635,7 +2636,7 @@ elif st.session_state.current_page == "PROD_HUB":
         
         display_df = display_df.sort_values(by="id").reset_index(drop=True)
         
-        display_df["ID"] = display_df.index + 1
+        display_df["ID"] = display_df["id"].astype(int)   # [CLAUDE FIX B8] ID # = numero del coil nel database (colonna id): fisso, uguale in tutta l'app (prima: posizione nell'elenco, cambiava)
         display_df["real_db_id"] = display_df["id"]
 
 
@@ -2695,7 +2696,8 @@ elif st.session_state.current_page == "PROD_HUB":
                     lotto_str = son_str
                 else:
                     lotto_str = father_str if father_str else "No Lotto"     
-                label = f"ID #{seq_idx} | {grade} | Lotto: {lotto_str}"
+                # [CLAUDE FIX B8] prima "ID #{seq_idx}": numerazione ripartiva da 1 sui risultati della ricerca
+                label = f"ID #{int(row['ID'])} | {grade} | Lotto: {lotto_str}"
                 batch_options[label] = db_id
                 if preset_id is not None and db_id == int(preset_id):
                     default_index = seq_idx - 1
