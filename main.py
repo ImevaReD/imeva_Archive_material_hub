@@ -48,6 +48,146 @@ if not check_password():
 
 #########################################################################################################################################################
 
+# [CLAUDE FIX C2] -------------------------------------------------------------------------------------------------
+# Azioni sul coil usate in DUE punti del Production Hub: la finestra "Manage & Split Coil Batch" (aperta dal
+# Warehouse Coil Situation) e la sezione "Actions & Edits" sotto la Production Batch Queue.
+# Prima il codice di Split, Edit e Move to R&D era scritto due volte, con piccole differenze: ogni correzione
+# andava ripetuta in entrambi i punti (è successo con A3 e B9). Ora c'è una sola versione per ciascuna azione.
+# key_prefix distingue i widget dei due punti ("modal_" = finestra, "" = sezione Actions): chiavi uguali a prima.
+# Differenze uniformate (prendendo in entrambi i punti la versione migliore):
+#   - Split: "Available to split" in riquadro blu; eventuale blocco A3 dal database mostrato come errore (prima la
+#     sezione Actions non lo intercettava); campi dei componenti svuotati dopo lo split (prima solo in Actions).
+#   - Edit: anche la finestra permette di caricare il certificato e avvisa se l'upload fallisce (prima solo Actions).
+# Delete resta diverso nei due punti: nella sezione Actions con conferma "Are you sure?" (la conferma richiede un
+# riavvio della pagina, che dentro la finestra la chiuderebbe).
+
+def _render_split_form(selected_row, db_id, key_prefix=""):
+    """Form "Split Coil (Father -> Sons)": divide il coil in coil più stretti e li porta in R&D."""
+    kp = key_prefix
+    rem_w_val = selected_row.get("rd_remaining_weight_kg")
+    current_w_kg = float(rem_w_val) if pd.notna(rem_w_val) else float(selected_row.get("coil_weight_kg", 0.0))
+    current_w_tons = current_w_kg / 1000.0
+
+    rem_l_val = selected_row.get("rd_remaining_length_mm")
+    current_l = float(rem_l_val) if pd.notna(rem_l_val) else float(selected_row.get("coil_length_mm", 0.0))
+
+    # [CLAUDE FIX C2] codice base dei componenti: Component Code se compilato, altrimenti Lotto Father.
+    # Prima un Component Code vuoto ("" salvato dal form Edit) dava componenti "-A", "-B"...
+    _cc = str(selected_row.get('lotto_figlio') or "").strip() if pd.notna(selected_row.get('lotto_figlio')) else ""
+    _lf = str(selected_row.get('lotto_number') or "").strip() if pd.notna(selected_row.get('lotto_number')) else ""
+    base_lotto = _cc or _lf
+
+    st.info(f"Available to split: **{current_w_tons:.3f} TON** / Width **{current_l:.2f} mm**")   # [CLAUDE FIX W1]
+    # [CLAUDE FIX A3] split consentito solo per coil verificati
+    split_ok, split_msg = _rd_gate(selected_row.get("quality_status"))
+    if not split_ok:
+        st.warning(split_msg)
+
+    num_children = st.number_input("Number of Components", min_value=2, max_value=10, value=2, step=1, key=f"{kp}num_child_{db_id}")
+
+    with st.form(key=f"{kp}split_form_{db_id}"):
+        children_inputs = []
+        letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        weight_per_mm_kg = current_w_kg / current_l if current_l > 0 else 0.0   # [CLAUDE FIX W1] peso per mm di LARGHEZZA
+
+        for i in range(int(num_children)):
+            st.markdown(f"**Component {i+1} ({letters[i]})**")
+            cc1, cc2, cc3 = st.columns(3)
+            with cc1:
+                c_lotto = st.text_input(f"Component Code {i+1}", value=f"{base_lotto}-{letters[i]}", key=f"{kp}split_lotto_{db_id}_{i}")
+            with cc2:
+                c_length = st.number_input(f"Width {i+1} [mm]", min_value=0.0, max_value=current_l, value=0.0, key=f"{kp}split_l_{db_id}_{i}")
+            with cc3:
+                c_weight_kg = c_length * weight_per_mm_kg
+                c_weight_tons = c_weight_kg / 1000.0
+                st.write(f"Weight {i+1} [TON]")
+                st.metric(label="Peso", value=f"{c_weight_tons:.3f} TON", label_visibility="collapsed")   # [CLAUDE FIX C] etichetta vuota non più ammessa
+
+            children_inputs.append({"lotto": c_lotto, "weight": c_weight_kg, "length": c_length})
+            st.write("---")
+
+        if st.form_submit_button("Confirm Split & Close Parent", width="stretch", disabled=not split_ok):   # [CLAUDE FIX A3]
+            total_l = sum(c["length"] for c in children_inputs)
+            if total_l > current_l:
+                st.error("Sum of child widths exceeds parent coil width!")   # [CLAUDE FIX W1]
+            else:
+                try:   # [CLAUDE FIX A3] eventuale blocco dal controllo lato database
+                    split_cloud_material(db_id, children_inputs, auto_promote_rd=True)
+                except ValueError as gate_err:
+                    st.error(str(gate_err))
+                else:
+                    for idx in range(int(num_children)):   # svuota i campi dei componenti
+                        st.session_state.pop(f"{kp}split_l_{db_id}_{idx}", None)
+                        st.session_state.pop(f"{kp}split_lotto_{db_id}_{idx}", None)
+                    st.success("Coil successfully split and pushed to R&D!")
+                    st.cache_data.clear()
+                    st.rerun()
+
+def _render_edit_form(selected_row, db_id, key_prefix=""):
+    """Form "Edit Selected Batch Values": modifica i dati del coil e (facoltativo) carica il certificato."""
+    kp = key_prefix
+    with st.form(key=f"{kp}edit_form_{db_id}"):
+        new_grade = st.text_input("Grade", value=str(selected_row.get("grade", "")))
+        # [CLAUDE FIX B3] valori iniziali letti con _safe_num(): un campo vuoto (NULL) non viene più riscritto come NaN
+        new_thickness = st.number_input("Thickness [mm]", value=_safe_num(selected_row.get("thickness")), step=0.1)
+        new_yield = st.number_input("Yield Stress [MPa]", value=_safe_num(selected_row.get("yield_mpa")), step=5.0)
+        new_uts = st.number_input("Failure Stress [MPa]", value=_safe_num(selected_row.get("uts_mpa")), step=5.0)
+        new_elong = st.number_input("Elongation [%]", value=_safe_num(selected_row.get("elongation_pct")), step=0.5)
+
+        db_weight_kg = _safe_num(selected_row.get("coil_weight_kg"))   # [CLAUDE FIX B3] valore sicuro (NULL -> 0)
+        initial_weight_tons = db_weight_kg / 1000.0 if db_weight_kg else 0.0
+        new_weight_tons = st.number_input("Coil Weight [TON]", value=initial_weight_tons, step=1.0, format="%.3f")
+        # [CLAUDE FIX W1] coil_length_mm = LARGHEZZA coil: prima "Coil Length [mm]"
+        new_length = st.number_input("Coil Width [mm]", value=_safe_num(selected_row.get("coil_length_mm")), step=10.0)
+
+        val_padre = selected_row.get("lotto_number", "") if pd.notna(selected_row.get("lotto_number")) else ""
+        val_figlio = selected_row.get("lotto_figlio", "") if pd.notna(selected_row.get("lotto_figlio")) else ""
+
+        new_lotto_padre = st.text_input("Lotto Father", value=str(val_padre))
+        new_component_code = st.text_input("Component Code", value=str(val_figlio))
+        new_provider = st.text_input("Provider", value=str(selected_row.get("provider", "")))
+        new_certificate = st.file_uploader(
+            "Upload Material Certificate (PDF / Image)",
+            type=["pdf", "png", "jpg", "jpeg"],
+            key=f"{kp}cert_file_{db_id}"
+        )
+
+        if st.form_submit_button("💾 Save Changes", width="stretch"):
+            # [CLAUDE FIX C1] Prima compariva "Batch updated successfully!" anche se l'upload falliva,
+            # e lo st.rerun() cancellava subito il messaggio di errore. Ora si controlla l'esito.
+            cert_ok = update_cloud_material(
+                db_id,
+                grade=new_grade, thickness=new_thickness,
+                yield_mpa=new_yield, uts_mpa=new_uts,
+                elongation_pct=new_elong, lotto_number=new_lotto_padre,
+                lotto_figlio=new_component_code, provider=new_provider,
+                coil_weight_kg=new_weight_tons * 1000.0, coil_length_mm=new_length,
+                uploaded_file=new_certificate
+            )
+            st.cache_data.clear()
+            if cert_ok:
+                st.success("Batch updated successfully!")
+                st.rerun()
+            else:
+                st.warning("⚠️ Valori del coil salvati, ma il certificato NON è stato caricato (vedi errore sopra).")
+
+def _render_move_to_rd_button(selected_row, db_id, key_prefix=""):
+    """Pulsante "Move to R&D" (solo coil verificati, regola A3)."""
+    # [CLAUDE FIX A3] "Move to R&D" solo per coil verificati
+    move_ok, move_msg = _rd_gate(selected_row.get("quality_status"))
+    if st.button(" Move to R&D", key=f"{key_prefix}rnd_{db_id}", width="stretch", disabled=not move_ok):
+        try:
+            promote_cloud_material(db_id)
+        except ValueError as gate_err:
+            st.error(str(gate_err))
+        else:
+            st.success("Moved to R&D!")
+            st.cache_data.clear()
+            st.rerun()
+    if not move_ok:
+        st.caption(move_msg)
+# [END CLAUDE FIX C2] ---------------------------------------------------------------------------------------------
+
 @st.dialog(" Manage & Split Coil Batch", width="large")
 def open_coil_management_dialog(grade, thick, length, group_rows):
     st.write(f"### 📦 Selected Group: **{grade} | {thick} mm | W {length:.0f} mm**")   # [CLAUDE FIX W1] W = larghezza
@@ -80,111 +220,17 @@ def open_coil_management_dialog(grade, thick, length, group_rows):
     
     with tabs[0]:
         st.markdown(" Split Coil (Father -> Sons)")
-        rem_w_val = selected_row.get("rd_remaining_weight_kg")
-        current_w_kg = float(rem_w_val) if pd.notna(rem_w_val) else float(selected_row.get("coil_weight_kg", 0.0))
-        current_w_tons = current_w_kg / 1000.0
-
-        rem_l_val = selected_row.get("rd_remaining_length_mm")
-        current_l = float(rem_l_val) if pd.notna(rem_l_val) else float(selected_row.get("coil_length_mm", 0.0))
-        
-        base_lotto = selected_row.get('lotto_figlio') if pd.notna(selected_row.get('lotto_figlio')) else selected_row.get('lotto_number', '')
-        
-        st.info(f"Available to split: **{current_w_tons:.3f} TON** / Width **{current_l:.2f} mm**")   # [CLAUDE FIX W1]
-        # [CLAUDE FIX A3] split consentito solo per coil verificati
-        split_ok, split_msg = _rd_gate(selected_row.get("quality_status"))
-        if not split_ok:
-            st.warning(split_msg)
-        
-        num_children = st.number_input("Number of Components", min_value=2, max_value=10, value=2, step=1, key=f"modal_num_child_{selected_db_id}")
-        
-        with st.form(key=f"modal_split_form_{selected_db_id}"):
-            children_inputs = []
-            letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-            weight_per_mm_kg = current_w_kg / current_l if current_l > 0 else 0.0   # [CLAUDE FIX W1] peso per mm di LARGHEZZA
-            
-            for i in range(int(num_children)):
-                st.markdown(f"**Component {i+1} ({letters[i]})**")
-                cc1, cc2, cc3 = st.columns(3)
-                with cc1:
-                    c_lotto = st.text_input(f"Component Code {i+1}", value=f"{base_lotto}-{letters[i]}", key=f"modal_split_lotto_{selected_db_id}_{i}")
-                with cc2:
-                    c_length = st.number_input(f"Width {i+1} [mm]", min_value=0.0, max_value=current_l, value=0.0, key=f"modal_split_l_{selected_db_id}_{i}")
-                with cc3:
-                    c_weight_kg = c_length * weight_per_mm_kg
-                    c_weight_tons = c_weight_kg / 1000.0
-                    st.write(f"Weight {i+1} [TON]")
-                    st.metric(label="Peso", value=f"{c_weight_tons:.3f} TON", label_visibility="collapsed")   # [CLAUDE FIX C] etichetta vuota non più ammessa
-                
-                children_inputs.append({"lotto": c_lotto, "weight": c_weight_kg, "length": c_length})
-                st.write("---")
-                
-            if st.form_submit_button("Confirm Split & Close Parent", width="stretch", disabled=not split_ok):   # [CLAUDE FIX A3]
-                total_l = sum(c["length"] for c in children_inputs)
-                if total_l > current_l:
-                    st.error("Sum of child widths exceeds parent coil width!")   # [CLAUDE FIX W1]
-                else:
-                    try:   # [CLAUDE FIX A3] eventuale blocco dal controllo lato database
-                        split_cloud_material(selected_db_id, children_inputs, auto_promote_rd=True)
-                    except ValueError as gate_err:
-                        st.error(str(gate_err))
-                    else:
-                        st.success("Coil successfully split and pushed to R&D!")
-                        st.cache_data.clear()
-                        st.rerun()
+        _render_split_form(selected_row, selected_db_id, key_prefix="modal_")   # [CLAUDE FIX C2] codice comune
 
     with tabs[1]:
         st.markdown(" ✏️ Edit Selected Batch Values")
-        with st.form(key=f"modal_edit_form_{selected_db_id}"):
-            new_grade = st.text_input("Grade", value=str(selected_row.get("grade", "")))
-            # [CLAUDE FIX B3] valori iniziali letti con _safe_num(): un campo vuoto (NULL) non viene più riscritto come NaN
-            new_thickness = st.number_input("Thickness [mm]", value=_safe_num(selected_row.get("thickness")), step=0.1)
-            new_yield = st.number_input("Yield Stress [MPa]", value=_safe_num(selected_row.get("yield_mpa")), step=5.0)
-            new_uts = st.number_input("Failure Stress [MPa]", value=_safe_num(selected_row.get("uts_mpa")), step=5.0)
-            new_elong = st.number_input("Elongation [%]", value=_safe_num(selected_row.get("elongation_pct")), step=0.5)
-
-            db_weight_kg = _safe_num(selected_row.get("coil_weight_kg"))   # [CLAUDE FIX B3] valore sicuro (NULL -> 0)
-            initial_weight_tons = db_weight_kg / 1000.0 if db_weight_kg else 0.0
-            new_weight_tons = st.number_input("Coil Weight [TON]", value=initial_weight_tons, step=1.0, format="%.3f")
-            # [CLAUDE FIX W1] coil_length_mm = LARGHEZZA coil: prima "Coil Length [mm]"
-            new_length = st.number_input("Coil Width [mm]", value=_safe_num(selected_row.get("coil_length_mm")), step=10.0)
-            
-            val_padre = selected_row.get("lotto_number", "") if pd.notna(selected_row.get("lotto_number")) else ""
-            val_figlio = selected_row.get("lotto_figlio", "") if pd.notna(selected_row.get("lotto_figlio")) else ""
-            
-            new_lotto_padre = st.text_input("Lotto Father", value=str(val_padre))
-            new_component_code = st.text_input("Component Code", value=str(val_figlio))
-            new_provider = st.text_input("Provider", value=str(selected_row.get("provider", "")))
-            
-            if st.form_submit_button("💾 Save Changes", width="stretch"):
-                update_cloud_material(
-                    selected_db_id, 
-                    grade=new_grade, thickness=new_thickness, 
-                    yield_mpa=new_yield, uts_mpa=new_uts, 
-                    elongation_pct=new_elong, lotto_number=new_lotto_padre, 
-                    lotto_figlio=new_component_code, provider=new_provider,
-                    coil_weight_kg=new_weight_tons * 1000.0, coil_length_mm=new_length
-                )
-                st.success("Batch updated successfully!")
-                st.cache_data.clear()
-                st.rerun()
+        _render_edit_form(selected_row, selected_db_id, key_prefix="modal_")   # [CLAUDE FIX C2] codice comune
 
     with tabs[2]:
         st.markdown("#### 🗑 Delete or Move Batch")
         col_m1, col_m2 = st.columns(2)
         with col_m1:
-            # [CLAUDE FIX A3] "Move to R&D" solo per coil verificati
-            move_ok, move_msg = _rd_gate(selected_row.get("quality_status"))
-            if st.button(" Move to R&D", key=f"modal_rnd_{selected_db_id}", width="stretch", disabled=not move_ok):
-                try:
-                    promote_cloud_material(selected_db_id)
-                except ValueError as gate_err:
-                    st.error(str(gate_err))
-                else:
-                    st.success("Moved to R&D!")
-                    st.cache_data.clear()
-                    st.rerun()
-            if not move_ok:
-                st.caption(move_msg)
+            _render_move_to_rd_button(selected_row, selected_db_id, key_prefix="modal_")   # [CLAUDE FIX C2] codice comune
         with col_m2:
             if st.button("🗑 Delete Batch", key=f"modal_del_{selected_db_id}", width="stretch"):
                 delete_cloud_material(selected_db_id)
@@ -2606,19 +2652,7 @@ elif st.session_state.current_page == "PROD_HUB":
                     if is_already_promoted:
                         st.info("Already in R&D")
                     else:
-                        # [CLAUDE FIX A3] "Move to R&D" solo per coil verificati
-                        move_ok, move_msg = _rd_gate(selected_row.get("quality_status"))
-                        if st.button(" Move to R&D", width="stretch", disabled=not move_ok):
-                            try:
-                                promote_cloud_material(selected_prod_id)
-                            except ValueError as gate_err:
-                                st.error(str(gate_err))
-                            else:
-                                st.success("Batch promoted to R&D!")
-                                st.cache_data.clear()
-                                st.rerun()
-                        if not move_ok:
-                            st.caption(move_msg)
+                        _render_move_to_rd_button(selected_row, selected_prod_id)   # [CLAUDE FIX C2] codice comune
                 with act_col2:
                     if "confirm_delete_id" not in st.session_state:
                         st.session_state.confirm_delete_id = None
@@ -2643,103 +2677,10 @@ elif st.session_state.current_page == "PROD_HUB":
                             st.rerun()
 
                 with st.expander("✏️ Edit Selected Batch Values"):
-                    with st.form(key=f"edit_form_{selected_prod_id}"):
-                        new_grade = st.text_input("Grade", value=str(selected_row.get("grade", "")))
-                        # [CLAUDE FIX B3] valori iniziali letti con _safe_num(): un campo vuoto (NULL) non viene più riscritto come NaN
-                        new_thickness = st.number_input("Thickness [mm]", value=_safe_num(selected_row.get("thickness")), step=0.1)
-                        new_yield = st.number_input("Yield Stress [MPa]", value=_safe_num(selected_row.get("yield_mpa")), step=5.0)
-                        new_uts = st.number_input("Failure Stress [MPa]", value=_safe_num(selected_row.get("uts_mpa")), step=5.0)
-                        new_elong = st.number_input("Elongation [%]", value=_safe_num(selected_row.get("elongation_pct")), step=0.5)
-                        db_weight_kg = _safe_num(selected_row.get("coil_weight_kg"))   # [CLAUDE FIX B3] valore sicuro (NULL -> 0)
-                        initial_weight_tons = db_weight_kg / 1000.0 if db_weight_kg else 0.0
-                        new_weight_tons = st.number_input("Coil Weight [TON]", value=initial_weight_tons, step=1.0, format="%.3f")
-                        # [CLAUDE FIX W1] coil_length_mm = LARGHEZZA coil: prima "Coil Length [mm]"
-                        new_length = st.number_input("Coil Width [mm]", value=_safe_num(selected_row.get("coil_length_mm")), step=10.0)
-                        val_padre = selected_row.get("lotto_number", "") if pd.notna(selected_row.get("lotto_number")) else ""
-                        val_figlio = selected_row.get("lotto_figlio", "") if pd.notna(selected_row.get("lotto_figlio")) else ""
-                        new_lotto_padre = st.text_input("Lotto Father", value=str(val_padre))
-                        new_component_code = st.text_input("Component Code", value=str(val_figlio))
-                        new_provider = st.text_input("Provider", value=str(selected_row.get("provider", "")))
-                        new_certificate = st.file_uploader(
-                            "Upload Material Certificate (PDF / Image)", 
-                            type=["pdf", "png", "jpg", "jpeg"],
-                            key=f"cert_file_{selected_prod_id}"
-                        )        
-                        if st.form_submit_button("💾 Save Changes", width="stretch"):
-                            cert_file_obj = new_certificate if 'new_certificate' in locals() else None            
-                            # [CLAUDE FIX C1] Prima compariva "Batch updated successfully!" anche se l'upload falliva,
-                            # e lo st.rerun() cancellava subito il messaggio di errore. Ora si controlla l'esito.
-                            cert_ok = update_cloud_material(
-                                selected_prod_id, 
-                                grade=new_grade, thickness=new_thickness, 
-                                yield_mpa=new_yield, uts_mpa=new_uts, 
-                                elongation_pct=new_elong, lotto_number=new_lotto_padre, 
-                                lotto_figlio=new_component_code, provider=new_provider,
-                                coil_weight_kg=new_weight_tons * 1000.0, coil_length_mm=new_length,
-                                uploaded_file=cert_file_obj  
-                            )
-                            st.cache_data.clear()
-                            if cert_ok:
-                                st.success("Batch updated successfully!")
-                                st.rerun()
-                            else:
-                                st.warning("⚠️ Valori del coil salvati, ma il certificato NON è stato caricato (vedi errore sopra).")
+                    _render_edit_form(selected_row, selected_prod_id)   # [CLAUDE FIX C2] codice comune
 
                 with st.expander(" Split Coil (Father -> Sons)", expanded=False):
-                    rem_w_val = selected_row.get("rd_remaining_weight_kg")
-                    current_w_kg = float(rem_w_val) if pd.notna(rem_w_val) else float(selected_row.get("coil_weight_kg", 0.0))
-                    current_w_tons = current_w_kg / 1000.0
-
-                    rem_l_val = selected_row.get("rd_remaining_length_mm")
-                    current_l = float(rem_l_val) if pd.notna(rem_l_val) else float(selected_row.get("coil_length_mm", 0.0))
-                    
-                    base_lotto = selected_row.get('lotto_figlio') if pd.notna(selected_row.get('lotto_figlio')) else selected_row.get('lotto_number', '')
-                    
-                    st.write(f"Available to split: **{current_w_tons:.3f} TON** / Width **{current_l:.2f} mm**")   # [CLAUDE FIX W1]
-                    # [CLAUDE FIX A3] split consentito solo per coil verificati
-                    split_ok, split_msg = _rd_gate(selected_row.get("quality_status"))
-                    if not split_ok:
-                        st.warning(split_msg)
-                    
-                    num_children = st.number_input("Number of Components", min_value=2, max_value=10, value=2, step=1)
-                    
-                    with st.form(key=f"split_form_{selected_prod_id}"):
-                        children_inputs = []
-                        letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                        weight_per_mm_kg = current_w_kg / current_l if current_l > 0 else 0.0   # [CLAUDE FIX W1] peso per mm di LARGHEZZA
-                        
-                        for i in range(int(num_children)):
-                            st.markdown(f"**Component {i+1} ({letters[i]})**")
-                            cc1, cc2, cc3 = st.columns(3)
-                            with cc1:
-                                c_lotto = st.text_input(f"Component Code {i+1}", value=f"{base_lotto}-{letters[i]}", key=f"split_lotto_{selected_prod_id}_{i}")
-                            with cc2:
-                                c_length = st.number_input(f"Width {i+1} [mm]", min_value=0.0, max_value=current_l, value=0.0, key=f"split_l_{selected_prod_id}_{i}")
-                            with cc3:
-                                c_weight_kg = c_length * weight_per_mm_kg
-                                c_weight_tons = c_weight_kg / 1000.0
-                                st.write(f"Weight {i+1} [TON]")
-                                st.metric(label="Peso", value=f"{c_weight_tons:.3f} TON", label_visibility="collapsed")   # [CLAUDE FIX C] etichetta vuota non più ammessa
-                            
-                            children_inputs.append({"lotto": c_lotto, "weight": c_weight_kg, "length": c_length})
-                            st.write("---")
-                            
-                        if st.form_submit_button("Confirm Split & Close Parent", width="stretch", disabled=not split_ok):   # [CLAUDE FIX A3]
-                            total_l = sum(c["length"] for c in children_inputs)
-                            if total_l > current_l:
-                                st.error("Sum of child widths exceeds parent coil width!")   # [CLAUDE FIX W1]
-                            elif not _rd_gate(selected_row.get("quality_status"))[0]:   # [CLAUDE FIX A3] doppio controllo
-                                st.error(split_msg)
-                            else:
-                                split_cloud_material(selected_prod_id, children_inputs, auto_promote_rd=True)
-                                for idx in range(int(num_children)):
-                                    key_l = f"split_l_{selected_prod_id}_{idx}"
-                                    key_lot = f"split_lotto_{selected_prod_id}_{idx}"
-                                    if key_l in st.session_state: del st.session_state[key_l]
-                                    if key_lot in st.session_state: del st.session_state[key_lot]
-                                st.success(f"Coil successfully split, automatically pushed to R&D status!")
-                                st.cache_data.clear()
-                                st.rerun()
+                    _render_split_form(selected_row, selected_prod_id)   # [CLAUDE FIX C2] codice comune
             else:
                 st.warning("Selected batch details not found in production data.")
         else:
