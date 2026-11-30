@@ -1,20 +1,20 @@
-import sys
+# [CLAUDE FIX C] Import riordinati. Tolti quelli mai usati nel codice: sys, plotly (subplots, graph_objects),
+# openpyxl.load_workbook, smtplib, email.mime (MIMEText, MIMEMultipart), requests.
+# Portati qui (prima importati dentro le funzioni o ripetuti nei blocchi): re, html, urllib.parse, json.
 import os
+import re
+import html
+import json
 import time
+from urllib.parse import unquote, urlsplit
+
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import streamlit as st
 from supabase import create_client
-import json
 from sqlalchemy import text
-import plotly.subplots as sp
-import plotly.graph_objects as go
-from openpyxl import load_workbook
-import smtplib
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
-import requests
+
 from materialconvert_functions_5 import convert_curve, average_curves
 
 #########################################################################################################################################################
@@ -113,12 +113,12 @@ def open_coil_management_dialog(grade, thick, length, group_rows):
                     c_weight_kg = c_length * weight_per_mm_kg
                     c_weight_tons = c_weight_kg / 1000.0
                     st.write(f"Weight {i+1} [TON]")
-                    st.metric(label="", value=f"{c_weight_tons:.3f} TON")
+                    st.metric(label="Peso", value=f"{c_weight_tons:.3f} TON", label_visibility="collapsed")   # [CLAUDE FIX C] etichetta vuota non più ammessa
                 
                 children_inputs.append({"lotto": c_lotto, "weight": c_weight_kg, "length": c_length})
                 st.write("---")
                 
-            if st.form_submit_button("Confirm Split & Close Parent", use_container_width=True, disabled=not split_ok):   # [CLAUDE FIX A3]
+            if st.form_submit_button("Confirm Split & Close Parent", width="stretch", disabled=not split_ok):   # [CLAUDE FIX A3]
                 total_l = sum(c["length"] for c in children_inputs)
                 if total_l > current_l:
                     st.error("Sum of child widths exceeds parent coil width!")   # [CLAUDE FIX W1]
@@ -155,7 +155,7 @@ def open_coil_management_dialog(grade, thick, length, group_rows):
             new_component_code = st.text_input("Component Code", value=str(val_figlio))
             new_provider = st.text_input("Provider", value=str(selected_row.get("provider", "")))
             
-            if st.form_submit_button("💾 Save Changes", use_container_width=True):
+            if st.form_submit_button("💾 Save Changes", width="stretch"):
                 update_cloud_material(
                     selected_db_id, 
                     grade=new_grade, thickness=new_thickness, 
@@ -174,7 +174,7 @@ def open_coil_management_dialog(grade, thick, length, group_rows):
         with col_m1:
             # [CLAUDE FIX A3] "Move to R&D" solo per coil verificati
             move_ok, move_msg = _rd_gate(selected_row.get("quality_status"))
-            if st.button(" Move to R&D", key=f"modal_rnd_{selected_db_id}", use_container_width=True, disabled=not move_ok):
+            if st.button(" Move to R&D", key=f"modal_rnd_{selected_db_id}", width="stretch", disabled=not move_ok):
                 try:
                     promote_cloud_material(selected_db_id)
                 except ValueError as gate_err:
@@ -186,7 +186,7 @@ def open_coil_management_dialog(grade, thick, length, group_rows):
             if not move_ok:
                 st.caption(move_msg)
         with col_m2:
-            if st.button("🗑 Delete Batch", key=f"modal_del_{selected_db_id}", use_container_width=True):
+            if st.button("🗑 Delete Batch", key=f"modal_del_{selected_db_id}", width="stretch"):
                 delete_cloud_material(selected_db_id)
                 st.success("Batch deleted!")
                 st.cache_data.clear()
@@ -278,11 +278,11 @@ def _storage_error_hint(err):
 
 def _safe_storage_name(name):
     """[CLAUDE FIX C1] Nome file sicuro per lo Storage: spazi e caratteri speciali sostituiti con '_'."""
-    import re
     return re.sub(r"[^A-Za-z0-9._-]", "_", str(name))
 # [END CLAUDE FIX C1] ---------------------------------------------------------------------------------------------
 
-st.cache_data.clear()
+# [CLAUDE FIX C] Tolto "st.cache_data.clear()" eseguito a ogni interazione: l'app non usa @st.cache_data
+# (tutte le query hanno ttl=0, cioè vengono sempre rilette dal database), quindi non aveva alcun effetto.
 try:
     conn = st.connection("supabase", type="sql")
 except Exception as e:
@@ -427,7 +427,6 @@ CERT_LINK_EXPIRES_S = 3600   # durata del link temporaneo: 1 ora
 
 def _cert_object_path(stored_value):
     """Percorso del file nel bucket (es. 'certs/37_cert.pdf') ricavato dall'indirizzo salvato nel database."""
-    from urllib.parse import unquote, urlsplit
     s = str(stored_value or "").strip()
     if not s:
         return None
@@ -467,7 +466,7 @@ def show_cert_modal(mat_name, cert_url, info):
         st.markdown(f" [Open certificate in a new browser tab]({signed_url})", unsafe_allow_html=True)
         st.caption(f"🔒 Link temporaneo: valido {CERT_LINK_EXPIRES_S // 60} minuti. Per riaprire il certificato dopo la scadenza usa di nuovo 'View Cert'.")
         if str(_cert_object_path(cert_url) or "").lower().endswith(('.png', '.jpg', '.jpeg', '.webp')):
-            st.image(signed_url, caption="Certificate Document", use_container_width=True)
+            st.image(signed_url, caption="Certificate Document", width="stretch")
         else:
             st.info(" Inline PDF previews are often restricted by security policies. Use the link above if the viewer below appears empty.")
             st.markdown(f'<iframe src="{signed_url}" width="100%" height="600px"></iframe>', unsafe_allow_html=True)
@@ -487,8 +486,7 @@ if "reports_loaded_from_cloud" not in st.session_state:
             m_id = row.get("id")
             spec_json = row.get("spectrometer_data_json")
             
-            if isinstance(spec_json, str):
-                import json
+            if isinstance(spec_json, str):   # [CLAUDE FIX C] json già importato in testa al file
                 try:
                     spec_json = json.loads(spec_json)
                 except Exception:
@@ -1092,7 +1090,6 @@ EN10149_2 = {
 def get_en_limits(grade, thickness):
     """Restituisce (limiti, motivo). limiti = {"norma","grado","min_yield","min_uts","max_uts","verificare"};
     se il grado non è in tabella o lo spessore è fuori norma: (None, motivo)."""
-    import re
     g = str(grade or "").upper().replace(" ", "").replace("-", "")
     g = g.split("+")[0]                      # toglie lo stato di fornitura (+AR, +N, ...)
     try:
@@ -1181,7 +1178,7 @@ def _lab_is_low(lab_value, cert_value):
 
 def _card_title_html(info):
     """Titolo della card R&D come prima ([Cert: YS, UTS | Lab: YS, UTS]) con i valori Lab bassi in rosso."""
-    import html as _html
+    _html = html   # [CLAUDE FIX C] modulo html importato in testa al file
     def _lab_html(lab_v, cert_v):
         if lab_v is None:
             return "-"
@@ -1198,18 +1195,21 @@ def _card_title_html(info):
 
 
 def determine_status(row):
-    """Determines the display status of a batch, prioritizing formal lab verification."""
-    # [CLAUDE FIX B9] scritte da QS_LABELS / posizione da _is_in_rd (funzione non usata: la tabella Production
-    # usa la versione interna con lo stesso nome; mantenuta allineata per coerenza)
+    """Scritta della colonna "Status" della Production Batch Queue."""
+    # [CLAUDE FIX C] Unica versione. Prima esistevano due funzioni con lo stesso nome: questa (mai usata) e una copia
+    # interna alla sezione Production Batch Queue (usata), con regole diverse. Ora c'è solo questa, con le regole
+    # della copia usata:
+    # [CLAUDE FIX A2b] i coil già passati in R&D (figli dello split o "Move to R&D") mostrano sempre "🔬 R&D";
+    # lo stato qualità resta salvato nel database e si vede nell'R&D Deck (riga "Status:" della card).
+    if _is_in_rd(row):   # [CLAUDE FIX B9] posizione da hub_section
+        return "🔬 R&D"
     q_status = row.get("quality_status")
     if q_status and pd.notna(q_status) and str(q_status).strip() != "":
-        return _qs_label(q_status)
-    elif row.get("rd_remaining_weight_kg") is not None and float(row.get("rd_remaining_weight_kg", 0)) <= 0.001:
+        return _qs_label(q_status)   # [CLAUDE FIX B9] scritta da QS_LABELS
+    rem_w = row.get("rd_remaining_weight_kg")
+    if rem_w is not None and pd.notna(rem_w) and float(rem_w) <= 0.001:
         return "🔴 Not Available"
-    elif _is_in_rd(row):
-        return "🔬 R&D"
-    else:
-        return QS_LABELS[QS_PENDING]
+    return QS_LABELS[QS_PENDING]   # [CLAUDE FIX B9]
     
 #### upload chemical composition.. from LAB  
 
@@ -1298,8 +1298,7 @@ if "curves_loaded_from_cloud" not in st.session_state:
             m_id = row.get("id")
             mech_json = row.get("experimental_curves_json")
             
-            if isinstance(mech_json, str):
-                import json
+            if isinstance(mech_json, str):   # [CLAUDE FIX C] json già importato in testa al file
                 try:
                     mech_json = json.loads(mech_json)
                 except Exception:
@@ -1341,7 +1340,7 @@ if st.session_state.current_page == "HOME":
     if os.path.exists("road_2.png"):
         img_left_pad, img_center, img_right_pad = st.columns([1.5, 2, 1.5])
         with img_center:
-            st.image("road_2.png", use_container_width=True, caption="IMEVA Road Safety Barrier Installation")
+            st.image("road_2.png", width="stretch", caption="IMEVA Road Safety Barrier Installation")
 
     st.write("---")
 
@@ -1352,19 +1351,19 @@ if st.session_state.current_page == "HOME":
         box_rd, box_prod = st.columns(2)
         with box_rd:
             st.info("R&D Deck")
-            if st.button("Open R&D", key="metals_rd_btn", use_container_width=True):
+            if st.button("Open R&D", key="metals_rd_btn", width="stretch"):
                 st.session_state.active_family = "METALS"
                 st.session_state.current_page = "RD_DECK"
                 st.rerun()
         with box_prod:
             st.success("Production Hub")
-            if st.button("Open Prod", key="metals_prod_btn", use_container_width=True):
+            if st.button("Open Prod", key="metals_prod_btn", width="stretch"):
                 st.session_state.active_family = "METALS"
                 st.session_state.current_page = "PROD_HUB"
                 st.rerun()
         
         st.markdown("<div style='margin-top: 6px;'></div>", unsafe_allow_html=True)
-        if st.button(" Open Area Crush", key="metals_crash_btn", use_container_width=True):
+        if st.button(" Open Area Crush", key="metals_crash_btn", width="stretch"):
             st.session_state.active_family = "METALS"
             st.session_state.current_page = "area_crush"
             st.rerun()
@@ -1375,10 +1374,10 @@ if st.session_state.current_page == "HOME":
         box_rd, box_prod = st.columns(2)
         with box_rd:
             st.info("R&D Deck")
-            st.button("Locked", key="poly_rd_btn", disabled=True, use_container_width=True)
+            st.button("Locked", key="poly_rd_btn", disabled=True, width="stretch")
         with box_prod:
             st.success("Production Hub")
-            st.button("Locked", key="poly_prod_btn", disabled=True, use_container_width=True)
+            st.button("Locked", key="poly_prod_btn", disabled=True, width="stretch")
 
     with col3:
         st.markdown("### Composites Family")
@@ -1386,10 +1385,10 @@ if st.session_state.current_page == "HOME":
         box_rd, box_prod = st.columns(2)
         with box_rd:
             st.info("R&D Deck")
-            st.button("Locked", key="comp_rd_btn", disabled=True, use_container_width=True)
+            st.button("Locked", key="comp_rd_btn", disabled=True, width="stretch")
         with box_prod:
             st.success("Production Hub")
-            st.button("Locked", key="comp_prod_btn", disabled=True, use_container_width=True)
+            st.button("Locked", key="comp_prod_btn", disabled=True, width="stretch")
 
 #########################################################################################################################################################
 
@@ -1695,7 +1694,7 @@ elif st.session_state.current_page == "RD_DECK":
             with st.expander(f"🔎 Coil esclusi dai filtri ({len(excluded_log)})", expanded=False):
                 st.dataframe(
                     pd.DataFrame(excluded_log, columns=["Coil", "Motivo esclusione"]),
-                    use_container_width=True, hide_index=True
+                    width="stretch", hide_index=True
                 )
         if not combined_materials:
             st.info("No materials found in the database yet.")
@@ -1745,7 +1744,7 @@ elif st.session_state.current_page == "RD_DECK":
                     else:
                         st.markdown("*(In Production)*")
 
-                if st.button(f"Analyze & Process Data", key=f"btn_{mat_id}", use_container_width=True):
+                if st.button(f"Analyze & Process Data", key=f"btn_{mat_id}", width="stretch"):
                     st.session_state.selected_material = mat_id 
                 
                 st.divider()
@@ -1879,7 +1878,7 @@ elif st.session_state.current_page == "RD_DECK":
                     return ["" if c == "Prova" or not _lab_is_low(r[c], _cert_ref.get(c))
                             else f"color: {LAB_LOW_COLOR}; font-weight: 700;" for c in r.index]
                 st.dataframe(_df_lab.style.apply(_style_lab_row, axis=1).format(precision=1),
-                             use_container_width=True, hide_index=True)
+                             width="stretch", hide_index=True)
                 st.caption(f"Esito: {_lab.get('result', '-')} | Data verifica: {_lab.get('date', '-')} | "
                            f"in rosso: valori di laboratorio inferiori al certificato")
             else:
@@ -1919,7 +1918,7 @@ elif st.session_state.current_page == "RD_DECK":
                 
                 usage_notes = st.text_input("Usage Purpose / Notes", value="")
                 
-                if st.form_submit_button("📉 Deduct & Update Inventory", use_container_width=True):
+                if st.form_submit_button("📉 Deduct & Update Inventory", width="stretch"):
                     try:
                         log_material_consumption(
                             material_id=mat_id,
@@ -2047,7 +2046,7 @@ elif st.session_state.current_page == "RD_DECK":
             if mat_id in st.session_state.chemical_reports:
                 saved_spec = st.session_state.chemical_reports[mat_id]
                 st.success("Spectrometer Data Loaded Successfully!")
-                st.dataframe(saved_spec["df"], use_container_width=True)
+                st.dataframe(saved_spec["df"], width="stretch")
             
                 numeric_comp = {
                     k.replace(" (%)", ""): v for k, v in saved_spec["comp"].items() 
@@ -2325,7 +2324,7 @@ elif st.session_state.current_page == "PROD_HUB":
                         ]
                         
                         btn_key = f"manage_group_btn_{row_idx}_{col_idx}"
-                        if st.button(f"⚙️ Manage / Split Group", key=btn_key, use_container_width=True):
+                        if st.button(f"⚙️ Manage / Split Group", key=btn_key, width="stretch"):
                             open_coil_management_dialog(grade, thick, length, group_rows)
     else:
         st.info("No active coils currently in storage.")
@@ -2366,8 +2365,8 @@ elif st.session_state.current_page == "PROD_HUB":
                 _ce = _safe_num(qv_row.get('elongation_pct'))
                 st.info(f"""
                 **📋 Supplier Certificate Reference Values (verification basis):**
-                - **Yield ($\sigma_{{yield}}$):** **{_cy:.1f} MPa** → min. accepted with tolerance: {f'{_cy - QV_STRESS_ALLOWANCE_MPA:.1f} MPa' if _cy > 0 else 'n/d'}
-                - **UTS ($\sigma_{{uts}}$):** **{_cu:.1f} MPa** → min. accepted with tolerance: {f'{_cu - QV_STRESS_ALLOWANCE_MPA:.1f} MPa' if _cu > 0 else 'n/d'}
+                - **Yield ($\\sigma_{{yield}}$):** **{_cy:.1f} MPa** → min. accepted with tolerance: {f'{_cy - QV_STRESS_ALLOWANCE_MPA:.1f} MPa' if _cy > 0 else 'n/d'}
+                - **UTS ($\\sigma_{{uts}}$):** **{_cu:.1f} MPa** → min. accepted with tolerance: {f'{_cu - QV_STRESS_ALLOWANCE_MPA:.1f} MPa' if _cu > 0 else 'n/d'}
                 - **Elongation:** **{_ce:.1f} %** → min. accepted with tolerance: {f'{_ce * (1.0 - QV_ELONG_ALLOWANCE_PCT / 100.0):.2f} %' if _ce > 0 else 'n/d'}
                 """)
                 cert_values_ok = (_cy > 0 and _cu > 0 and _ce > 0)   # [CLAUDE FIX B2] senza certificato niente verifica
@@ -2389,16 +2388,17 @@ elif st.session_state.current_page == "PROD_HUB":
                                  for i, t in enumerate(_saved_lab["tests"])]
                         _avg = _saved_lab.get("avg", {})
                         _rows.append({"Prova": "Media", "Yield [MPa]": _avg.get("yield_mpa"), "UTS [MPa]": _avg.get("uts_mpa"), "A [%]": _avg.get("elong_pct")})
-                        st.dataframe(pd.DataFrame(_rows), use_container_width=True, hide_index=True)
+                        st.dataframe(pd.DataFrame(_rows), width="stretch", hide_index=True)
                         st.caption("Compilando di nuovo il form, questa verifica viene sostituita.")
                 with st.form(key=f"quality_verification_form_{selected_qv_id}"):
-                    st.markdown("**1. Yield Stress ($\sigma_{yield}$ - MPa)**")
+                    # [CLAUDE FIX C] "\\sigma" (prima "\sigma": avviso Python "invalid escape sequence")
+                    st.markdown("**1. Yield Stress ($\\sigma_{yield}$ - MPa)**")
                     y1, y2, y3 = st.columns(3)
                     with y1: t1_y = st.number_input("Test 1", value=None, step=1.0, format="%.1f", placeholder="e.g. 525.0", key=f"t1_y_{selected_qv_id}")
                     with y2: t2_y = st.number_input("Test 2", value=None, step=1.0, format="%.1f", placeholder="e.g. 525.0", key=f"t2_y_{selected_qv_id}")
                     with y3: t3_y = st.number_input("Test 3", value=None, step=1.0, format="%.1f", placeholder="e.g. 525.0", key=f"t3_y_{selected_qv_id}")
                     
-                    st.markdown("**2. Ultimate Tensile Strength ($\sigma_{uts}$ - MPa)**")
+                    st.markdown("**2. Ultimate Tensile Strength ($\\sigma_{uts}$ - MPa)**")
                     u1, u2, u3 = st.columns(3)
                     with u1: t1_u = st.number_input("Test 1", value=None, step=1.0, format="%.1f", placeholder="e.g. 580.0", key=f"t1_u_{selected_qv_id}")
                     with u2: t2_u = st.number_input("Test 2", value=None, step=1.0, format="%.1f", placeholder="e.g. 580.0", key=f"t2_u_{selected_qv_id}")
@@ -2410,7 +2410,7 @@ elif st.session_state.current_page == "PROD_HUB":
                     with e2: t2_e = st.number_input("Test 2", value=None, step=0.1, format="%.1f", placeholder="e.g. 24.0", key=f"t2_e_{selected_qv_id}")
                     with e3: t3_e = st.number_input("Test 3", value=None, step=0.1, format="%.1f", placeholder="e.g. 24.0", key=f"t3_e_{selected_qv_id}")
                     
-                    submit_verification = st.form_submit_button(" Calculate Averages & Evaluate Status", use_container_width=True)
+                    submit_verification = st.form_submit_button(" Calculate Averages & Evaluate Status", width="stretch")
                     if submit_verification:
                         inputs_list = [t1_y, t2_y, t3_y, t1_u, t2_u, t3_u, t1_e, t2_e, t3_e]
                         if any(val is None for val in inputs_list):
@@ -2527,24 +2527,8 @@ elif st.session_state.current_page == "PROD_HUB":
         display_df["ID"] = display_df.index + 1
         display_df["real_db_id"] = display_df["id"]
 
-    
-        def determine_status(row):
-            # [CLAUDE FIX A2b] -----------------------------------------------------------------------------------
-            # Nella tabella "Production Batch Queue" i coil già passati in R&D (figli dello split o "Move to R&D")
-            # mostrano sempre "🔬 R&D", così si vede subito che non sono più disponibili in produzione.
-            # Lo stato qualità ereditato (es. "Verified ✅", fix A2) resta salvato nel database e viene mostrato
-            # nell'area R&D Deck (riga "Status:" della card del coil).
-            if _is_in_rd(row):   # [CLAUDE FIX B9] posizione da hub_section
-                return "🔬 R&D"
-            # [END CLAUDE FIX A2b] -------------------------------------------------------------------------------
-            q_status = row.get("quality_status")
-            if q_status and pd.notna(q_status) and str(q_status).strip() != "":
-                return _qs_label(q_status)   # [CLAUDE FIX B9] scritta da QS_LABELS
-            elif row["rd_remaining_weight_kg"] is not None and float(row["rd_remaining_weight_kg"]) <= 0.001:
-                return "🔴 Not Available"
-            else:
-                return QS_LABELS[QS_PENDING]   # [CLAUDE FIX B9]
 
+        # [CLAUDE FIX C] usa la funzione determine_status unica (definita prima di "upload chemical composition")
         display_df["Status"] = display_df.apply(determine_status, axis=1)
         display_df = display_df.drop(columns=["id", "rd_remaining_weight_kg", "is_promoted", "quality_status", "hub_section"])   # [CLAUDE FIX A2b]
         
@@ -2575,7 +2559,7 @@ elif st.session_state.current_page == "PROD_HUB":
                 return ['background-color: #ffebee'] * len(row)
             return [''] * len(row)
         styled_df = table_display_view.style.apply(highlight_low_stock, axis=1)
-        st.dataframe(styled_df, use_container_width=True, hide_index=True)
+        st.dataframe(styled_df, width="stretch", hide_index=True)
     else:
         st.info("No production batches in database queue.")
     st.write("---")
@@ -2624,7 +2608,7 @@ elif st.session_state.current_page == "PROD_HUB":
                     else:
                         # [CLAUDE FIX A3] "Move to R&D" solo per coil verificati
                         move_ok, move_msg = _rd_gate(selected_row.get("quality_status"))
-                        if st.button(" Move to R&D", use_container_width=True, disabled=not move_ok):
+                        if st.button(" Move to R&D", width="stretch", disabled=not move_ok):
                             try:
                                 promote_cloud_material(selected_prod_id)
                             except ValueError as gate_err:
@@ -2643,18 +2627,18 @@ elif st.session_state.current_page == "PROD_HUB":
                         st.warning("Are you sure?")
                         col_yes, col_no = st.columns(2)
                         with col_yes:
-                            if st.button("Yes, Delete", key=f"yes_del_{selected_prod_id}", use_container_width=True):
+                            if st.button("Yes, Delete", key=f"yes_del_{selected_prod_id}", width="stretch"):
                                 delete_cloud_material(selected_prod_id)
                                 st.session_state.confirm_delete_id = None
                                 st.success("Batch deleted!")
                                 st.cache_data.clear()
                                 st.rerun()
                         with col_no:
-                            if st.button("Cancel", key=f"no_del_{selected_prod_id}", use_container_width=True):
+                            if st.button("Cancel", key=f"no_del_{selected_prod_id}", width="stretch"):
                                 st.session_state.confirm_delete_id = None
                                 st.rerun()
                     else:
-                        if st.button("🗑 Delete Batch", use_container_width=True):
+                        if st.button("🗑 Delete Batch", width="stretch"):
                             st.session_state.confirm_delete_id = selected_prod_id
                             st.rerun()
 
@@ -2681,7 +2665,7 @@ elif st.session_state.current_page == "PROD_HUB":
                             type=["pdf", "png", "jpg", "jpeg"],
                             key=f"cert_file_{selected_prod_id}"
                         )        
-                        if st.form_submit_button("💾 Save Changes", use_container_width=True):
+                        if st.form_submit_button("💾 Save Changes", width="stretch"):
                             cert_file_obj = new_certificate if 'new_certificate' in locals() else None            
                             # [CLAUDE FIX C1] Prima compariva "Batch updated successfully!" anche se l'upload falliva,
                             # e lo st.rerun() cancellava subito il messaggio di errore. Ora si controlla l'esito.
@@ -2735,12 +2719,12 @@ elif st.session_state.current_page == "PROD_HUB":
                                 c_weight_kg = c_length * weight_per_mm_kg
                                 c_weight_tons = c_weight_kg / 1000.0
                                 st.write(f"Weight {i+1} [TON]")
-                                st.metric(label="", value=f"{c_weight_tons:.3f} TON")
+                                st.metric(label="Peso", value=f"{c_weight_tons:.3f} TON", label_visibility="collapsed")   # [CLAUDE FIX C] etichetta vuota non più ammessa
                             
                             children_inputs.append({"lotto": c_lotto, "weight": c_weight_kg, "length": c_length})
                             st.write("---")
                             
-                        if st.form_submit_button("Confirm Split & Close Parent", use_container_width=True, disabled=not split_ok):   # [CLAUDE FIX A3]
+                        if st.form_submit_button("Confirm Split & Close Parent", width="stretch", disabled=not split_ok):   # [CLAUDE FIX A3]
                             total_l = sum(c["length"] for c in children_inputs)
                             if total_l > current_l:
                                 st.error("Sum of child widths exceeds parent coil width!")   # [CLAUDE FIX W1]
@@ -2790,7 +2774,7 @@ elif st.session_state.current_page == "PROD_HUB":
                 
                 uploaded_cert = st.file_uploader("Upload Test Certificate (.pdf, .png, .jpg)", type=["pdf", "png", "jpg", "jpeg"])
                 
-                if st.form_submit_button("💾 Save Batch", use_container_width=True):
+                if st.form_submit_button("💾 Save Batch", width="stretch"):
                     # [CLAUDE FIX B17] controllo campi obbligatori prima di salvare
                     new_coil_errors = _validate_new_coil(grade, thickness, sig_yield, sig_fail, elongation,
                                                          lotto_padre, lotto_figlio, coil_weight_tons, coil_length)
@@ -2853,9 +2837,9 @@ elif st.session_state.current_page == "PROD_HUB":
                             df_upload[col] = df_upload[col].apply(lambda x: None if x in ["nan", "None", ""] else x)
 
                     # [CLAUDE FIX W1] in anteprima la colonna larghezza è mostrata come "coil_width_mm"
-                    st.dataframe(df_upload.rename(columns={"coil_length_mm": "coil_width_mm"}), use_container_width=True, hide_index=True)
+                    st.dataframe(df_upload.rename(columns={"coil_length_mm": "coil_width_mm"}), width="stretch", hide_index=True)
 
-                    if st.button("Import Batches to Database", use_container_width=True):
+                    if st.button("Import Batches to Database", width="stretch"):
                         success_count = 0
                         skipped_rows = []   # [CLAUDE FIX B17] righe scartate per dati mancanti
                         for _, r in df_upload.iterrows():
