@@ -2,9 +2,8 @@ streamlit
 pandas
 numpy
 matplotlib
-psycopg[binary]
+psycopg2-binary
 sqlalchemy
 supabase
-plotly
 openpyxl
 python-calamine
