@@ -523,7 +523,7 @@ def fetch_cloud_materials(hub_section="PROD", family='METALS'):
                 certificate_url AS datasheet, 
                 is_promoted, codice, description, quantity, quality_status
             FROM materials 
-            WHERE (hub_section = 'RD' OR is_promoted = 1) AND family = :fam 
+            WHERE hub_section = 'RD' AND family = :fam   -- [CLAUDE FIX B9] posizione solo da hub_section
             ORDER BY id DESC;
         """
         return conn.query(query, params={"fam": family}, ttl=0)
@@ -547,7 +547,7 @@ def fetch_cloud_materials(hub_section="PROD", family='METALS'):
                 lab_yield_avg_mpa, lab_uts_avg_mpa, lab_elong_avg_pct, lab_test_date, lab_tensile_json,   -- [CLAUDE FIX A6] prove di trazione
                 experimental_curves_json, spectrometer_data_json   -- [CLAUDE FIX B13] curve dog-bone e chimica lette dal DB
             FROM materials 
-            WHERE (hub_section IN ('PROD', 'RD') OR hub_section IS NULL OR is_promoted = 1) AND family = :fam 
+            WHERE (hub_section IN ('PROD', 'RD') OR hub_section IS NULL) AND family = :fam   -- [CLAUDE FIX B9] is_promoted non più usata
             ORDER BY id DESC;
         """
         return conn.query(query, params={"fam": family}, ttl=0)
@@ -575,9 +575,12 @@ def fetch_cloud_materials(hub_section="PROD", family='METALS'):
                 is_promoted, codice, description, quantity, quality_status,
                 lab_yield_avg_mpa, lab_uts_avg_mpa, lab_elong_avg_pct, lab_test_date, lab_tensile_json   -- [CLAUDE FIX A6] prove di trazione
             FROM materials 
-            WHERE (hub_section = 'PROD' OR hub_section IS NULL) AND family = :fam 
+            WHERE (hub_section IN ('PROD', 'RD') OR hub_section IS NULL) AND family = :fam 
             ORDER BY id DESC;
         """
+        # [CLAUDE FIX B9] Prima i coil passati in R&D avevano hub_section = 'PROD' (+ is_promoted = 1) e comparivano
+        # nella Production Batch Queue con "🔬 R&D". Ora hanno hub_section = 'RD': la query li include per mantenere
+        # lo stesso comportamento (il Warehouse li esclude, la tabella li mostra con "🔬 R&D").
         return conn.query(query, params={"fam": family}, ttl=0)
 
 # [CLAUDE FIX B17] -----------------------------------------------------------------------------------------------
@@ -631,12 +634,14 @@ def insert_cloud_material(
                     grade, thickness, yield_mpa, uts_mpa, elongation_pct, 
                     lotto_number, lotto_figlio, provider, family, certificate_url, 
                     coil_weight_kg, coil_length_mm,
-                    rd_remaining_weight_kg, rd_remaining_length_mm, quality_status
+                    rd_remaining_weight_kg, rd_remaining_length_mm, quality_status,
+                    hub_section, is_promoted
                 )
                 VALUES (
                     :grade, :thick, :ys, :uts, :elong, 
                     :l_padre, :l_figlio, :prov, :fam, :cert, 
-                    :c_wt, :c_len, :c_wt, :c_len, :qstat
+                    :c_wt, :c_len, :c_wt, :c_len, :qstat,
+                    'PROD', 0
                 )
             """),
             {
@@ -646,28 +651,85 @@ def insert_cloud_material(
                 "l_figlio": lotto_figlio if lotto_figlio else None, 
                 "prov": provider, "fam": family, "cert": cert_path, 
                 "c_wt": coil_weight, "c_len": actual_length,
-                "qstat": "🟢 Standby"
+                "qstat": QS_PENDING   # [CLAUDE FIX B9] codice (prima la scritta "🟢 Standby"); posizione PROD esplicita
             }
         )
         s.commit()
 
+# [CLAUDE FIX B9] -------------------------------------------------------------------------------------------------
+# STATO QUALITÀ e POSIZIONE del coil: un'unica definizione usata da tutta l'app.
+# Prima:
+#   - lo stato era salvato nel database come scritta con emoji ("Verified ✅", "Conditionally Verified ✅⚠️", ...)
+#     e riconosciuto cercando pezzi di testo ("Verified" nella scritta): cambiare una scritta rompeva i dati;
+#   - la posizione era in due colonne (is_promoted 0/1 e hub_section) che potevano non coincidere.
+# Ora:
+#   - nel database lo stato è un CODICE: PENDING / VERIFIED / CONDITIONAL / REJECTED;
+#   - le scritte a video (decisione utente 30/11/2026: in italiano) sono solo in QS_LABELS: si possono cambiare
+#     qui senza toccare i dati;
+#   - la posizione è la colonna hub_section (PROD / RD / CRUSH); is_promoted viene scritta sempre insieme
+#     (1 = RD, 0 = altro) solo per compatibilità. Un vincolo nel database (B9_migrazione_stati.sql) le tiene allineate.
+# Conversione dei dati esistenti: script una tantum B9_migrazione_stati.sql. Le funzioni qui sotto riconoscono
+# comunque anche le vecchie scritte e il vecchio "is_promoted = 1": l'app funziona anche prima della conversione.
+QS_PENDING = "PENDING"            # coil non ancora verificato in laboratorio
+QS_VERIFIED = "VERIFIED"          # prove conformi al certificato
+QS_CONDITIONAL = "CONDITIONAL"    # prove sotto il certificato ma entro la tolleranza (B1)
+QS_REJECTED = "REJECTED"          # prove fuori tolleranza: non conforme
+QS_LABELS = {
+    QS_PENDING: "🟢 In attesa",
+    QS_VERIFIED: "✅ Verificato",
+    QS_CONDITIONAL: "✅⚠️ Verificato con riserva",
+    QS_REJECTED: "❌ Non conforme",
+}
+LOC_PROD, LOC_RD, LOC_CRUSH = "PROD", "RD", "CRUSH"
+
+def _qs_code(raw):
+    """Stato qualità salvato (codice o vecchia scritta) -> codice QS_*. Vuoto / sconosciuto -> PENDING."""
+    if raw is None or (isinstance(raw, float) and np.isnan(raw)):
+        return QS_PENDING
+    s = str(raw).strip()
+    u = s.upper()
+    if u in QS_LABELS:
+        return u
+    if not s or u == "NONE":
+        return QS_PENDING
+    # vecchie scritte (prima di B9): l'ordine dei controlli conta ("Non-Compliant" prima di "Verified")
+    if "NON-COMPLIANT" in u or "REJECTED" in u or "❌" in s:
+        return QS_REJECTED
+    if "CONDITIONAL" in u or "⚠" in s:
+        return QS_CONDITIONAL
+    if "VERIFIED" in u:
+        return QS_VERIFIED
+    return QS_PENDING
+
+def _qs_label(raw):
+    """Scritta a video dello stato qualità."""
+    return QS_LABELS[_qs_code(raw)]
+
+def _is_in_rd(row):
+    """True se il coil è in R&D (hub_section = 'RD'; per i dati non ancora convertiti anche is_promoted = 1)."""
+    hub = str(row.get("hub_section") or "").strip().upper()
+    if hub == LOC_RD:
+        return True
+    return hub in ("", LOC_PROD) and _safe_num(row.get("is_promoted")) == 1
+# [END CLAUDE FIX B9] ---------------------------------------------------------------------------------------------
+
 # [CLAUDE FIX A3] -------------------------------------------------------------------------------------------------
 # REGOLA (decisione utente): possono essere tagliati (split) o portati in R&D SOLO i coil verificati in laboratorio:
-#   - "Verified ✅"                       -> prove conformi al certificato
-#   - "Conditionally Verified ✅⚠️"       -> prove sotto il certificato ma entro la tolleranza
-# Bloccati: coil non ancora verificati (Standby / stato vuoto) e coil "Non-Compliant / Rejected ❌".
+#   - VERIFIED    ("✅ Verificato")              -> prove conformi al certificato
+#   - CONDITIONAL ("✅⚠️ Verificato con riserva") -> prove sotto il certificato ma entro la tolleranza
+# Bloccati: coil non ancora verificati (PENDING / stato vuoto) e coil non conformi (REJECTED).
 # Il controllo è fatto sia nell'interfaccia (pulsanti disattivati + messaggio) sia nelle funzioni che scrivono nel
 # database (split_cloud_material / promote_cloud_material), così non può essere aggirato.
 def _rd_gate(quality_status):
     """Restituisce (consentito: bool, messaggio: str) per split / passaggio in R&D."""
-    s = str(quality_status or "").strip()
-    if ("Non-Compliant" in s) or ("Rejected" in s) or ("❌" in s):
+    code = _qs_code(quality_status)   # [CLAUDE FIX B9] confronto sul codice, non più su pezzi di testo
+    if code == QS_REJECTED:
         return False, "❌ Coil NON CONFORME: non può essere tagliato né portato in R&D."
-    if "Verified" in s:
+    if code in (QS_VERIFIED, QS_CONDITIONAL):
         return True, ""
     return False, ("🔒 Coil non ancora verificato: esegui prima le prove di trazione nella sezione "
-                   "'Quality Verification Hub'. In R&D possono andare solo i coil 'Verified ✅' o "
-                   "'Conditionally Verified ✅⚠️' (entro tolleranza).")
+                   f"'Quality Verification Hub'. In R&D possono andare solo i coil '{QS_LABELS[QS_VERIFIED]}' o "
+                   f"'{QS_LABELS[QS_CONDITIONAL]}' (entro tolleranza).")
 # [END CLAUDE FIX A3] ---------------------------------------------------------------------------------------------
 
 # [CLAUDE FIX B1] -------------------------------------------------------------------------------------------------
@@ -701,6 +763,10 @@ def split_cloud_material(parent_id, children_list, auto_promote_rd=True):
         
         # Determine promotion status based on the flag
         promoted_val = 1 if auto_promote_rd else 0
+        # [CLAUDE FIX B9] posizione dei figli in hub_section (prima: hub_section copiata dal padre = 'PROD' e solo
+        # is_promoted = 1). Figli in R&D -> 'RD'; altrimenti la sezione del padre.
+        child_hub = LOC_RD if auto_promote_rd else (parent_res.get("hub_section") or LOC_PROD)
+        promoted_val = 1 if child_hub == LOC_RD else 0
 
         # [CLAUDE FIX A2] -----------------------------------------------------------------------------------------
         # PROBLEMA: i coil figli venivano creati SENZA stato qualità e senza i dati di laboratorio del padre.
@@ -729,6 +795,8 @@ def split_cloud_material(parent_id, children_list, auto_promote_rd=True):
             # spectrometer_data_json è JSONB: il driver lo restituisce come dict -> va riconvertito in testo JSON
             if isinstance(v, (dict, list)):
                 v = json.dumps(v)
+            if c == "quality_status":
+                v = _qs_code(v)   # [CLAUDE FIX B9] il figlio eredita lo stato come codice (anche da padri non convertiti)
             inherited_values[f"inh_{c}"] = v
         inh_cols_sql = "".join(f", {c}" for c in inherited_cols)
         inh_vals_sql = "".join(f", :inh_{c}" for c in inherited_cols)
@@ -755,7 +823,7 @@ def split_cloud_material(parent_id, children_list, auto_promote_rd=True):
                 {
                     "parent_id": parent_id,
                     "family": parent_res.get("family", "METALS"),
-                    "hub_section": parent_res.get("hub_section", "PROD"),
+                    "hub_section": child_hub,   # [CLAUDE FIX B9]
                     "grade": parent_res["grade"],
                     "thickness": parent_res["thickness"],
                     "yield_mpa": parent_res["yield_mpa"],
@@ -825,7 +893,8 @@ def promote_cloud_material(material_id):
         gate_ok, gate_msg = _rd_gate(q_stat)
         if not gate_ok:
             raise ValueError(gate_msg)
-        s.execute(text('UPDATE materials SET is_promoted = 1 WHERE id = :id'), {"id": int(material_id)})
+        # [CLAUDE FIX B9] la posizione è hub_section; is_promoted aggiornata insieme (compatibilità)
+        s.execute(text("UPDATE materials SET hub_section = 'RD', is_promoted = 1 WHERE id = :id"), {"id": int(material_id)})
         s.commit()
 
 def delete_cloud_material(material_id):
@@ -859,8 +928,8 @@ def demote_cloud_material(material_id):
     with conn.session as s:
         s.execute(text('''
             UPDATE materials
-            SET is_promoted = 0,
-                hub_section = CASE WHEN hub_section = 'RD' THEN 'PROD' ELSE hub_section END
+            SET is_promoted = 0,   -- [CLAUDE FIX B9] posizione = hub_section, is_promoted allineata
+                hub_section = CASE WHEN hub_section = 'RD' OR hub_section IS NULL THEN 'PROD' ELSE hub_section END
             WHERE id = :id
         '''), {"id": int(material_id)})
         s.commit()
@@ -1130,15 +1199,17 @@ def _card_title_html(info):
 
 def determine_status(row):
     """Determines the display status of a batch, prioritizing formal lab verification."""
+    # [CLAUDE FIX B9] scritte da QS_LABELS / posizione da _is_in_rd (funzione non usata: la tabella Production
+    # usa la versione interna con lo stesso nome; mantenuta allineata per coerenza)
     q_status = row.get("quality_status")
     if q_status and pd.notna(q_status) and str(q_status).strip() != "":
-        return str(q_status)
+        return _qs_label(q_status)
     elif row.get("rd_remaining_weight_kg") is not None and float(row.get("rd_remaining_weight_kg", 0)) <= 0.001:
         return "🔴 Not Available"
-    elif row.get("is_promoted") == 1:
+    elif _is_in_rd(row):
         return "🔬 R&D"
     else:
-        return "🟢 Standby"
+        return QS_LABELS[QS_PENDING]
     
 #### upload chemical composition.. from LAB  
 
@@ -1406,17 +1477,11 @@ elif st.session_state.current_page == "RD_DECK":
             rd_rem_length = float(row.get('rd_remaining_length_mm') if pd.notna(row.get('rd_remaining_length_mm')) else c_length)
             rd_notes_val = str(row.get('rd_notes') or "")
             
-            is_promoted = (row.get('is_promoted', 0) == 1)
-            # [CLAUDE FIX A1] Posizione del coil: è "in R&D" se promosso oppure se hub_section = 'RD'.
-            # Tutti gli altri sono "in produzione". Serve al filtro "Filter by Status".
-            hub_sec_val = str(row.get('hub_section') or "PROD").strip().upper()
-            in_rd = is_promoted or hub_sec_val == "RD"
-            db_status = str(row.get('quality_status') or "").strip()
-            
-            if not db_status or db_status == "None":
-                q_status = "🔬 R&D" if is_promoted else "🟢 Standby"
-            else:
-                q_status = db_status
+            # [CLAUDE FIX A1] Posizione del coil: "in R&D" oppure "in produzione". Serve al filtro "Filter by Status".
+            # [CLAUDE FIX B9] posizione da _is_in_rd (hub_section); stato come codice QS_* (scritta: QS_LABELS)
+            in_rd = _is_in_rd(row)
+            is_promoted = in_rd
+            q_status = _qs_code(row.get('quality_status'))
             
             lab_data = st.session_state.experimental_curves.get(mat_id, {})
             # [CLAUDE FIX A6] Valori di laboratorio mostrati in R&D:
@@ -1470,9 +1535,14 @@ elif st.session_state.current_page == "RD_DECK":
 
     st.sidebar.markdown("Property Filters")
     
+    # [CLAUDE FIX B9] voci del filtro in italiano, collegate ai codici di stato (stesso significato di A1)
+    FILTER_ALL = "Tutti"
+    FILTER_PENDING = QS_LABELS[QS_PENDING]                  # in produzione, non ancora verificati
+    FILTER_RD = "🔬 R&D"                                     # coil in R&D
+    FILTER_VERIFIED = "✅ Verificati (anche con riserva)"    # in produzione, verificati o verificati con riserva
     filter_status = st.sidebar.selectbox(
         "Filter by Status", 
-        ["All", "🟢 Standby", "🔬 R&D", "Verified ✅"],
+        [FILTER_ALL, FILTER_PENDING, FILTER_RD, FILTER_VERIFIED],
         index=0
     )
 
@@ -1537,28 +1607,29 @@ elif st.session_state.current_page == "RD_DECK":
     for mat_id, metadata in combined_materials.items():
         grade_match = (filter_grade == "All" or metadata.get("grade") == filter_grade)
         
-        raw_st = str(metadata.get("quality_status", ""))
+        qs = _qs_code(metadata.get("quality_status"))   # [CLAUDE FIX B9] codice di stato
+        raw_st = QS_LABELS[qs]                           # scritta usata nei motivi di esclusione
         # [CLAUDE FIX A1] ---------------------------------------------------------------------------------------
         # Nuova logica "Filter by Status":
-        #   All         -> tutti i coil (produzione + R&D) TRANNE i non conformi
-        #   🟢 Standby  -> coil IN PRODUZIONE con stato Standby (o stato non ancora assegnato)
-        #   Verified ✅ -> coil IN PRODUZIONE verificati in laboratorio
-        #   🔬 R&D      -> coil IN R&D (promossi / splittati)
-        # I non conformi (stato contenente "Non-Compliant", "Rejected" o "❌") non sono mai mostrati in R&D Deck.
+        #   Tutti                            -> tutti i coil (produzione + R&D) TRANNE i non conformi
+        #   🟢 In attesa                      -> coil IN PRODUZIONE non ancora verificati (PENDING)
+        #   ✅ Verificati (anche con riserva) -> coil IN PRODUZIONE VERIFIED o CONDITIONAL
+        #   🔬 R&D                            -> coil IN R&D (promossi / splittati)
+        # I non conformi (REJECTED) non sono mai mostrati in R&D Deck.
         in_rd = metadata.get("in_rd", False)
-        is_non_compliant = ("Non-Compliant" in raw_st) or ("Rejected" in raw_st) or ("❌" in raw_st)
-        is_verified = ("Verified" in raw_st) and not is_non_compliant
-        is_standby = ("Standby" in raw_st) or (raw_st.strip() in ["", "None"])
+        is_non_compliant = (qs == QS_REJECTED)                    # [CLAUDE FIX B9] confronto sui codici
+        is_verified = qs in (QS_VERIFIED, QS_CONDITIONAL)
+        is_standby = (qs == QS_PENDING)
 
         if is_non_compliant:
             status_match = False
-        elif filter_status == "All":
+        elif filter_status == FILTER_ALL:
             status_match = True
-        elif filter_status == "🟢 Standby":
+        elif filter_status == FILTER_PENDING:
             status_match = (not in_rd) and is_standby
-        elif filter_status == "Verified ✅":
+        elif filter_status == FILTER_VERIFIED:
             status_match = (not in_rd) and is_verified
-        elif filter_status == "🔬 R&D":
+        elif filter_status == FILTER_RD:
             status_match = in_rd
         else:
             status_match = True
@@ -1643,7 +1714,7 @@ elif st.session_state.current_page == "RD_DECK":
                 status_badge = cert_vs_en_badge(info["grade"], info["thickness"], info["cert_yield_MPa"], info["cert_uts_MPa"])
                 location_badge = "🔬 In R&D" if info.get("in_rd") else "🏭 In Produzione"
                 st.markdown(
-                    f"**Status:** {info.get('quality_status')} | {location_badge} | **Cert vs EN:** {status_badge} | "
+                    f"**Status:** {_qs_label(info.get('quality_status'))} | {location_badge} | **Cert vs EN:** {status_badge} | "
                     f"{inv_badge} | **Stock:** {rem_weight/1000.0:.1f} TON / W {rem_len:.1f} mm"   # [CLAUDE FIX W1] W = larghezza
                 )
                 
@@ -1665,7 +1736,7 @@ elif st.session_state.current_page == "RD_DECK":
                             st.markdown("*(No Cert)*")
                             
                 with card_col2:
-                    if info.get("is_promoted"):
+                    if info.get("in_rd"):   # [CLAUDE FIX B9] posizione da hub_section
                         # [CLAUDE FIX B12] il testo di aiuto chiarisce che i dati di laboratorio vengono conservati
                         if st.button("↩️ Un-promote", key=f"demote_rd_{mat_id}", help="Send back to Production Hub (laboratory data are kept)"):
                             demote_cloud_material(mat_id)
@@ -2165,10 +2236,9 @@ elif st.session_state.current_page == "PROD_HUB":
         )
         is_split_parent = temp_storage_df['id'].astype(int).isin(split_parent_ids)
 
-        is_in_rd = (
-            (pd.to_numeric(temp_storage_df['is_promoted'], errors='coerce').fillna(0) == 1) |
-            (temp_storage_df['hub_section'].fillna('PROD').astype(str).str.strip().str.upper() == 'RD')
-        )
+        # [CLAUDE FIX B9] stessa regola di tutta l'app (_is_in_rd: hub_section = 'RD')
+        is_in_rd = temp_storage_df.apply(_is_in_rd, axis=1).astype(bool) if not temp_storage_df.empty \
+            else pd.Series(False, index=temp_storage_df.index)
 
         temp_storage_df = temp_storage_df[~is_split_parent & ~is_in_rd]
         # [END CLAUDE FIX B4] ---------------------------------------------------------------------------------
@@ -2314,7 +2384,7 @@ elif st.session_state.current_page == "PROD_HUB":
                 # [CLAUDE FIX A6] prove di trazione già salvate per il coil selezionato
                 _saved_lab = _lab_tests_from_json(qv_row.get("lab_tensile_json"))
                 if _saved_lab.get("tests"):
-                    with st.expander(f"🧪 Ultima verifica salvata ({_saved_lab.get('date', '-')}) — {_saved_lab.get('result', '')}", expanded=False):
+                    with st.expander(f"🧪 Ultima verifica salvata ({_saved_lab.get('date', '-')}) — {_qs_label(_saved_lab.get('result'))}", expanded=False):   # [CLAUDE FIX B9]
                         _rows = [{"Prova": f"Test {i+1}", "Yield [MPa]": t.get("yield_mpa"), "UTS [MPa]": t.get("uts_mpa"), "A [%]": t.get("elong_pct")}
                                  for i, t in enumerate(_saved_lab["tests"])]
                         _avg = _saved_lab.get("avg", {})
@@ -2375,14 +2445,14 @@ elif st.session_state.current_page == "PROD_HUB":
 
                             averages_txt = f"Medie: σ_yield {avg_y:.1f} MPa | σ_uts {avg_u:.1f} MPa | A {avg_e:.1f} %"
                             if avg_y >= ref_y and avg_u >= ref_u and avg_e >= ref_e:
-                                new_status_val = "Verified ✅"
-                                result_kind, result_msg = "success", f"✅ **Fully Verified (Passed)** — Averages meet the supplier certificate values! {averages_txt}"   # [CLAUDE FIX B2] riferimento = certificato
+                                new_status_val = QS_VERIFIED   # [CLAUDE FIX B9] codice nel database, scritta da QS_LABELS
+                                result_kind, result_msg = "success", f"**{QS_LABELS[QS_VERIFIED]}** — Averages meet the supplier certificate values! {averages_txt}"   # [CLAUDE FIX B2] riferimento = certificato
                             elif avg_y >= effective_ref_y and avg_u >= effective_ref_u and avg_e >= effective_ref_e:
-                                new_status_val = "Conditionally Verified ✅⚠️"
-                                result_kind, result_msg = "info", f"⚠️ **Conditionally Verified (Within Allowance)** — Averages are slightly below the supplier certificate values but within the acceptable {stress_allowance_mpa:.0f} MPa / {elong_allowance_pct:.0f}% of certificate elongation (min {effective_ref_e:.2f} %) engineering tolerance buffer. {averages_txt}"   # [CLAUDE FIX B1] valori dalle costanti
+                                new_status_val = QS_CONDITIONAL   # [CLAUDE FIX B9]
+                                result_kind, result_msg = "info", f"**{QS_LABELS[QS_CONDITIONAL]}** (within allowance) — Averages are slightly below the supplier certificate values but within the acceptable {stress_allowance_mpa:.0f} MPa / {elong_allowance_pct:.0f}% of certificate elongation (min {effective_ref_e:.2f} %) engineering tolerance buffer. {averages_txt}"   # [CLAUDE FIX B1] valori dalle costanti
                             else:
-                                new_status_val = "Non-Compliant / Rejected ❌"
-                                result_kind, result_msg = "error", f"❌ **Non-Compliant / Rejected (Failed)** — Averages are below the supplier certificate values beyond the allowed tolerance. {averages_txt}"   # [CLAUDE FIX B2] testo chiarito
+                                new_status_val = QS_REJECTED   # [CLAUDE FIX B9]
+                                result_kind, result_msg = "error", f"**{QS_LABELS[QS_REJECTED]}** — Averages are below the supplier certificate values beyond the allowed tolerance. {averages_txt}"   # [CLAUDE FIX B2] testo chiarito
                             
                             # --- SAVE STATUS TO DATABASE INSTANTLY ---
                             # [CLAUDE FIX A6] Oltre allo stato vengono salvate le 3 prove, le medie, i riferimenti del
@@ -2464,19 +2534,16 @@ elif st.session_state.current_page == "PROD_HUB":
             # mostrano sempre "🔬 R&D", così si vede subito che non sono più disponibili in produzione.
             # Lo stato qualità ereditato (es. "Verified ✅", fix A2) resta salvato nel database e viene mostrato
             # nell'area R&D Deck (riga "Status:" della card del coil).
-            hub_sec = str(row.get("hub_section") or "PROD").strip().upper()
-            if row.get("is_promoted") == 1 or hub_sec == "RD":
+            if _is_in_rd(row):   # [CLAUDE FIX B9] posizione da hub_section
                 return "🔬 R&D"
             # [END CLAUDE FIX A2b] -------------------------------------------------------------------------------
             q_status = row.get("quality_status")
             if q_status and pd.notna(q_status) and str(q_status).strip() != "":
-                return str(q_status)
+                return _qs_label(q_status)   # [CLAUDE FIX B9] scritta da QS_LABELS
             elif row["rd_remaining_weight_kg"] is not None and float(row["rd_remaining_weight_kg"]) <= 0.001:
                 return "🔴 Not Available"
-            elif row["is_promoted"] == 1:
-                return "🔬 R&D"
             else:
-                return "🟢 Standby"
+                return QS_LABELS[QS_PENDING]   # [CLAUDE FIX B9]
 
         display_df["Status"] = display_df.apply(determine_status, axis=1)
         display_df = display_df.drop(columns=["id", "rd_remaining_weight_kg", "is_promoted", "quality_status", "hub_section"])   # [CLAUDE FIX A2b]
@@ -2549,7 +2616,7 @@ elif st.session_state.current_page == "PROD_HUB":
             matching_rows = prod_df[prod_df['id'] == selected_prod_id]
             if not matching_rows.empty:
                 selected_row = matching_rows.iloc[0]
-                is_already_promoted = (selected_row.get("is_promoted", 0) == 1)
+                is_already_promoted = _is_in_rd(selected_row)   # [CLAUDE FIX B9] posizione da hub_section
                 act_col1, act_col2 = st.columns(2)
                 with act_col1:
                     if is_already_promoted:
@@ -2750,10 +2817,10 @@ elif st.session_state.current_page == "PROD_HUB":
                         # registrato: si mostra un avviso e NON si fa rerun (altrimenti l'errore sparirebbe subito).
                         st.session_state.manual_form_ver += 1   # [CLAUDE FIX B17] svuota il form al prossimo caricamento
                         if uploaded_cert is not None and not cert_url:
-                            st.warning("⚠️ Coil registrato con stato 'Standby', ma il certificato NON è stato caricato (vedi errore sopra). "
+                            st.warning(f"⚠️ Coil registrato con stato '{QS_LABELS[QS_PENDING]}', ma il certificato NON è stato caricato (vedi errore sopra). "
                                        "Puoi caricarlo dopo da 'Edit Selected Batch Values'.")
                         else:
-                            st.toast("✅ Batch registered into Production database with 'Standby' status!")
+                            st.toast(f"✅ Batch registered into Production database with '{QS_LABELS[QS_PENDING]}' status!")   # [CLAUDE FIX B9]
                             st.rerun()
 
         with entry_tab2:
