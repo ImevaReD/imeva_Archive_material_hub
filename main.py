@@ -269,7 +269,11 @@ def open_coil_management_dialog(grade, thick, length, group_rows):
         with col_m1:
             _render_move_to_rd_button(selected_row, selected_db_id, key_prefix="modal_")   # [CLAUDE FIX C2] codice comune
         with col_m2:
-            if st.button("🗑 Delete Batch", key=f"modal_del_{selected_db_id}", width="stretch"):
+            # [CLAUDE FIX DEL1] Prima "Delete Batch" nella finestra eliminava il coil subito, senza conferma.
+            # Ora il pulsante si attiva solo dopo aver spuntato la casella di conferma (la conferma "Are you sure?"
+            # della sezione Actions non si può usare qui: il riavvio della pagina chiuderebbe la finestra).
+            del_confirm = st.checkbox("Confermo l'eliminazione", key=f"modal_del_confirm_{selected_db_id}")
+            if st.button("🗑 Delete Batch", key=f"modal_del_{selected_db_id}", width="stretch", disabled=not del_confirm):
                 delete_cloud_material(selected_db_id)
                 st.success("Batch deleted!")
                 st.cache_data.clear()
