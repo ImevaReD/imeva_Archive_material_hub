@@ -61,6 +61,21 @@ if not check_password():
 # Delete resta diverso nei due punti: nella sezione Actions con conferma "Are you sure?" (la conferma richiede un
 # riavvio della pagina, che dentro la finestra la chiuderebbe).
 
+# [CLAUDE FIX B7] -------------------------------------------------------------------------------------------------
+# SFRIDO DI TAGLIO dello split (decisione utente 30/11/2026, opzione b): la larghezza del padre non assegnata ai
+# componenti è sfrido. Prima spariva senza traccia (il padre veniva azzerato). Ora:
+#   - prima di confermare si vede "Sfrido: X mm ≈ Y kg" (avviso giallo oltre SPLIT_SCRAP_WARN_MM);
+#   - lo sfrido viene scritto nelle note (rd_notes) del padre e dei componenti ("Notes / Log History" in R&D);
+#   - dopo lo split il riepilogo compare in cima al Production Hub.
+SPLIT_SCRAP_WARN_MM = 20.0   # oltre questa larghezza di sfrido [mm] il riepilogo diventa un avviso
+
+def _split_scrap(parent_width_mm, parent_weight_kg, children_widths_mm):
+    """Sfrido dello split: (larghezza [mm], peso [kg]) = residuo del padre non assegnato ai componenti."""
+    scrap_mm = max(float(parent_width_mm) - sum(float(w) for w in children_widths_mm), 0.0)
+    kg_per_mm = float(parent_weight_kg) / float(parent_width_mm) if parent_width_mm else 0.0
+    return scrap_mm, scrap_mm * kg_per_mm
+# [END CLAUDE FIX B7] ---------------------------------------------------------------------------------------------
+
 def _render_split_form(selected_row, db_id, key_prefix=""):
     """Form "Split Coil (Father -> Sons)": divide il coil in coil più stretti e li porta in R&D."""
     kp = key_prefix
@@ -85,7 +100,9 @@ def _render_split_form(selected_row, db_id, key_prefix=""):
 
     num_children = st.number_input("Number of Components", min_value=2, max_value=10, value=2, step=1, key=f"{kp}num_child_{db_id}")
 
-    with st.form(key=f"{kp}split_form_{db_id}"):
+    # [CLAUDE FIX B7] Prima i campi erano dentro un form: pesi dei componenti e sfrido si aggiornavano solo dopo la
+    # conferma (a video restava "0.000 TON"). Ora sono in un riquadro normale: si aggiornano a ogni modifica.
+    with st.container(border=True):
         children_inputs = []
         letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
         weight_per_mm_kg = current_w_kg / current_l if current_l > 0 else 0.0   # [CLAUDE FIX W1] peso per mm di LARGHEZZA
@@ -106,10 +123,26 @@ def _render_split_form(selected_row, db_id, key_prefix=""):
             children_inputs.append({"lotto": c_lotto, "weight": c_weight_kg, "length": c_length})
             st.write("---")
 
-        if st.form_submit_button("Confirm Split & Close Parent", width="stretch", disabled=not split_ok):   # [CLAUDE FIX A3]
-            total_l = sum(c["length"] for c in children_inputs)
+        # [CLAUDE FIX B7] riepilogo larghezze e sfrido prima della conferma
+        total_l = sum(c["length"] for c in children_inputs)
+        scrap_mm, scrap_kg = _split_scrap(current_l, current_w_kg, [c["length"] for c in children_inputs])
+        scrap_txt = (f"Componenti: **{total_l:.1f} mm** su {current_l:.1f} mm → "
+                     f"Sfrido: **{scrap_mm:.1f} mm ≈ {scrap_kg:.0f} kg**")
+        if total_l <= 0:
+            st.info("Inserisci le larghezze dei componenti: lo sfrido viene calcolato automaticamente.")
+        elif total_l > current_l:
+            st.error(f"Componenti: {total_l:.1f} mm — superano la larghezza del coil ({current_l:.1f} mm).")
+        elif scrap_mm > SPLIT_SCRAP_WARN_MM:
+            st.warning(f"⚠️ {scrap_txt} (oltre {SPLIT_SCRAP_WARN_MM:.0f} mm: controlla le larghezze)")
+        else:
+            st.info(scrap_txt)
+
+        if st.button("Confirm Split & Close Parent", key=f"{kp}split_confirm_{db_id}", width="stretch", disabled=not split_ok):   # [CLAUDE FIX A3]
             if total_l > current_l:
                 st.error("Sum of child widths exceeds parent coil width!")   # [CLAUDE FIX W1]
+            elif any(c["length"] <= 0 for c in children_inputs):
+                # [CLAUDE FIX B7] prima si potevano confermare componenti larghi 0 mm (tutto il coil finiva in sfrido)
+                st.error("Ogni componente deve avere una larghezza maggiore di 0 mm.")
             else:
                 try:   # [CLAUDE FIX A3] eventuale blocco dal controllo lato database
                     split_cloud_material(db_id, children_inputs, auto_promote_rd=True)
@@ -119,7 +152,11 @@ def _render_split_form(selected_row, db_id, key_prefix=""):
                     for idx in range(int(num_children)):   # svuota i campi dei componenti
                         st.session_state.pop(f"{kp}split_l_{db_id}_{idx}", None)
                         st.session_state.pop(f"{kp}split_lotto_{db_id}_{idx}", None)
-                    st.success("Coil successfully split and pushed to R&D!")
+                    # [CLAUDE FIX B7] riepilogo mostrato in cima al Production Hub dopo il riavvio della pagina
+                    st.session_state["split_last_msg"] = (
+                        f"✂️ Split di **{base_lotto or 'coil'}** in {len(children_inputs)} componenti "
+                        f"({', '.join(c['lotto'] for c in children_inputs)}), portati in R&D. "
+                        f"Sfrido: **{scrap_mm:.1f} mm ≈ {scrap_kg:.0f} kg** (scritto nelle note del coil).")
                     st.cache_data.clear()
                     st.rerun()
 
@@ -888,15 +925,35 @@ def split_cloud_material(parent_id, children_list, auto_promote_rd=True):
             new_child_ids.append(int(res_child.scalar()))   # [CLAUDE FIX A2]
 
         
+        # [CLAUDE FIX B7] sfrido di taglio = residuo del padre non assegnato ai componenti, scritto nelle note
+        # (rd_notes) del padre e dei componenti. Calcolato qui dai dati del database (valori di riferimento).
+        p_width = _safe_num(parent_res.get("rd_remaining_length_mm"), None)
+        if p_width is None or p_width <= 0:
+            p_width = _safe_num(parent_res.get("coil_length_mm"))
+        p_weight = _safe_num(parent_res.get("rd_remaining_weight_kg"), None)
+        if p_weight is None or p_weight <= 0:
+            p_weight = _safe_num(parent_res.get("coil_weight_kg"))
+        scrap_mm, scrap_kg = _split_scrap(p_width, p_weight, [c["length"] for c in children_list])
+        child_codes = ", ".join(str(c["lotto"]) for c in children_list)
+        child_widths = " + ".join(f"{float(c['length']):.0f}" for c in children_list)
+        split_note = (f"{time.strftime('%d/%m/%Y')} Split di {parent_lotto or 'coil'} ({p_width:.0f} mm) in "
+                      f"{len(children_list)} coil: {child_codes} ({child_widths} mm) "
+                      f"- sfrido {scrap_mm:.0f} mm ≈ {scrap_kg:.0f} kg")
+        _append_note = """
+                rd_notes = CASE WHEN rd_notes IS NULL OR rd_notes = '' THEN :note
+                                ELSE rd_notes || ' | ' || :note END"""
+
         s.execute(
-            text("""
+            text(f"""
                 UPDATE materials 
                 SET rd_remaining_weight_kg = 0.0, 
-                    rd_remaining_length_mm = 0.0 
+                    rd_remaining_length_mm = 0.0,{_append_note}
                 WHERE id = :id
             """),
-            {"id": int(parent_id)}
+            {"id": int(parent_id), "note": split_note}
         )
+        for cid in new_child_ids:   # [CLAUDE FIX B7] stessa nota sui componenti (visibile in R&D)
+            s.execute(text(f"UPDATE materials SET{_append_note} WHERE id = :id"), {"id": cid, "note": split_note})
         s.commit()
 
     # [CLAUDE FIX A2] Copia nella sessione corrente dei dati di laboratorio/chimica del padre sui figli:
@@ -2255,6 +2312,10 @@ elif st.session_state.current_page == "PROD_HUB":
         
     family_name = st.session_state.active_family.title()
     st.title(f"{family_name} — Production Hub")
+    # [CLAUDE FIX B7] riepilogo dell'ultimo split (con sfrido), mostrato una volta dopo il riavvio della pagina
+    _split_msg = st.session_state.pop("split_last_msg", None)
+    if _split_msg:
+        st.success(_split_msg)
     st.write("---")
     
     prod_df = fetch_cloud_materials(family=st.session_state.active_family)
