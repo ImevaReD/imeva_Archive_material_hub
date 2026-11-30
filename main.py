@@ -365,8 +365,31 @@ def _chem_from_json(raw):
     d = _json_obj(raw)
     if not d or not (d.get("df_records") or d.get("comp")):
         return None
-    return {"df": pd.DataFrame(d.get("df_records") or []), "comp": d.get("comp") or {}}
+    # [CLAUDE FIX B14b] Il database (JSONB) riordina le chiavi in ordine alfabetico: senza correzione la tabella
+    # riletta mostrava Al, As, B, C… con "Elements" in fondo. Ora:
+    #   - nomi colonna normalizzati ("C   (%)" -> "C (%)"), anche per le analisi salvate prima di questa correzione;
+    #   - ordine originale ripristinato dalla lista "columns" salvata con l'analisi; per le analisi vecchie (senza
+    #     "columns") almeno "Elements" viene rimessa in prima posizione.
+    df = pd.DataFrame(d.get("df_records") or [])
+    df.columns = [_spec_col_name(c) for c in df.columns]
+    order = [_spec_col_name(c) for c in (d.get("columns") or [])]
+    if order:
+        df = df[[c for c in order if c in df.columns] + [c for c in df.columns if c not in order]]
+    elif "Elements" in df.columns:
+        df = df[["Elements"] + [c for c in df.columns if c != "Elements"]]
+    comp = {_spec_col_name(k): v for k, v in (d.get("comp") or {}).items()}
+    if order:
+        comp = {k: comp[k] for k in order if k in comp} | {k: v for k, v in comp.items() if k not in order}
+    return {"df": df, "comp": comp}
 # [END CLAUDE FIX B13] ---------------------------------------------------------------------------------------------
+
+# [CLAUDE FIX B14b] ------------------------------------------------------------------------------------------------
+# Lo spettrometro (es. Sirio Analitix) scrive i nomi colonna con più spazi ("C   (%)", "Si  (%)"): nel grafico le
+# etichette risultavano con spazi in coda. Gli spazi multipli vengono ridotti a uno solo ("C (%)").
+def _spec_col_name(col):
+    """Nome colonna del report spettrometro senza spazi multipli."""
+    return " ".join(str(col).split())
+# [END CLAUDE FIX B14b] --------------------------------------------------------------------------------------------
 
 def upload_certificate_to_cloud(uploaded_file, lotto_identifier):
     """Uploads a certificate file to the Supabase 'certificate_storage' bucket and returns its public URL."""
@@ -472,14 +495,10 @@ if "reports_loaded_from_cloud" not in st.session_state:
                     spec_json = {}
                     
             if spec_json and isinstance(spec_json, dict):
-                df_records = spec_json.get("df_records", [])
-                comp = spec_json.get("comp", {})
-                if df_records:
-                    reconstructed_df = pd.DataFrame(df_records)
-                    st.session_state.chemical_reports[int(m_id)] = {
-                        "df": reconstructed_df,
-                        "comp": comp
-                    }
+                # [CLAUDE FIX B14b] stessa conversione dell'R&D Deck (nomi colonna e ordine originale ripristinati)
+                _chem_init = _chem_from_json(spec_json)
+                if _chem_init and not _chem_init["df"].empty:
+                    st.session_state.chemical_reports[int(m_id)] = _chem_init
         st.session_state.reports_loaded_from_cloud = True
     except Exception as e:
         pass
@@ -962,9 +981,10 @@ def update_cloud_material(
 #   - controllo di snervamento minimo ReH e intervallo di resistenza Rm in funzione dello spessore;
 #   - allungamento NON controllato (scelta utente);
 #   - grado non in tabella / spessore fuori norma -> "⚪" invece di un confronto sbagliato.
-# !!! VALORI DA CONFRONTARE CON LE NORME IN POSSESSO DELL'AZIENDA (edizioni vigenti) prima di considerarli
-#     definitivi. Le voci con "verificare": True sono quelle con maggiore incertezza. Le tabelle sono l'unico punto
-#     da modificare per correggere o aggiungere valori.
+# [CLAUDE FIX B16b] Valori CONFERMATI dall'utente il 30/11/2026 confrontandoli con le norme aziendali:
+#     tolte le marcature "verificare": True (sparisce "(*valori da confermare)" nel riquadro Cert vs EN).
+#     Il campo "verificare" resta gestito dal codice: per una futura voce incerta basta aggiungere "verificare": True.
+#     Le tabelle sono l'unico punto da modificare per correggere o aggiungere valori.
 
 # --- UNI EN 10025-2 (acciai non legati per impieghi strutturali) ---------------------------------------------------
 # ReH minimo [MPa] per classi di spessore: limiti superiori delle classi in mm
@@ -976,8 +996,8 @@ EN10025_2 = {
     "S235": {"sub": ("JR", "J0", "J2"),       "reh": [235, 225, 215, 215, 215, 195, 185, 175], "rm": [(360, 510), (360, 510), (350, 500), (340, 490)]},
     "S275": {"sub": ("JR", "J0", "J2"),       "reh": [275, 265, 255, 245, 235, 225, 215, 205], "rm": [(430, 580), (410, 560), (400, 540), (380, 540)]},
     "S355": {"sub": ("JR", "J0", "J2", "K2"), "reh": [355, 345, 335, 325, 315, 295, 285, 275], "rm": [(510, 680), (470, 630), (450, 600), (450, 600)]},
-    "S460": {"sub": ("JR", "J0", "J2", "K2"), "reh": [460, 440, 420, 400, 390],                "rm": [(550, 720), (540, 720)], "verificare": True},
-    "S500": {"sub": ("J0",),                  "reh": [500, 480, 460, 450, 450],                "rm": [(580, 760), (580, 760)], "verificare": True},
+    "S460": {"sub": ("JR", "J0", "J2", "K2"), "reh": [460, 440, 420, 400, 390],                "rm": [(550, 720), (540, 720)]},
+    "S500": {"sub": ("J0",),                  "reh": [500, 480, 460, 450, 450],                "rm": [(580, 760), (580, 760)]},
     "E295": {"sub": ("",),                    "reh": [295, 285, 275, 265, 255, 245, 235, 225], "rm": [(490, 660), (470, 610), (450, 610), (440, 610)]},
     "E335": {"sub": ("",),                    "reh": [335, 325, 315, 305, 295, 275, 265, 255], "rm": [(590, 770), (570, 710), (550, 710), (540, 710)]},
     "E360": {"sub": ("",),                    "reh": [360, 355, 345, 335, 325, 305, 295, 285], "rm": [(690, 900), (670, 830), (650, 830), (640, 830)]},
@@ -992,11 +1012,11 @@ EN10149_2 = {
     "S460MC": {"reh": 460, "rm": (520, 670),  "t_max": 20},
     "S500MC": {"reh": 500, "rm": (550, 700),  "t_max": 20},
     "S550MC": {"reh": 550, "rm": (600, 760),  "t_max": 20},
-    "S600MC": {"reh": 600, "rm": (650, 820),  "t_max": 20, "verificare": True},
-    "S650MC": {"reh": 650, "reh_over8": 630, "rm": (700, 880), "t_max": 20, "verificare": True},
-    "S700MC": {"reh": 700, "reh_over8": 680, "rm": (750, 950), "t_max": 20, "verificare": True},
-    "S900MC": {"reh": 900, "rm": (930, 1200), "t_max": 10, "verificare": True},
-    "S960MC": {"reh": 960, "rm": (980, 1250), "t_max": 10, "verificare": True},
+    "S600MC": {"reh": 600, "rm": (650, 820),  "t_max": 20},
+    "S650MC": {"reh": 650, "reh_over8": 630, "rm": (700, 880), "t_max": 20},
+    "S700MC": {"reh": 700, "reh_over8": 680, "rm": (750, 950), "t_max": 20},
+    "S900MC": {"reh": 900, "rm": (930, 1200), "t_max": 10},
+    "S960MC": {"reh": 960, "rm": (980, 1250), "t_max": 10},
 }
 
 
@@ -1125,11 +1145,17 @@ def determine_status(row):
 def parse_metal_power_excel(uploaded_file):
     """Parses Metal Power Spectrometer Excel reports, drops Date/Time, and cleans symbol values."""
     try:
-        df_raw = pd.read_excel(uploaded_file, header=None, engine="calamine")
+        # [CLAUDE FIX B14b] Il campo di caricamento accetta anche i CSV, ma prima venivano letti sempre come Excel
+        # (errore "Error parsing spectrometer report"). Ora il CSV viene letto con pd.read_csv (separatore rilevato
+        # automaticamente: virgola o punto e virgola).
+        if str(getattr(uploaded_file, "name", "")).lower().endswith(".csv"):
+            df_raw = pd.read_csv(uploaded_file, header=None, sep=None, engine="python", dtype=str)
+        else:
+            df_raw = pd.read_excel(uploaded_file, header=None, engine="calamine")
         
         header_row_idx = None
         for idx, row in df_raw.iterrows():
-            row_str_vals = [str(val).strip() for val in row.values if val is not None]
+            row_str_vals = [_spec_col_name(val) for val in row.values if val is not None]   # [CLAUDE FIX B14b] "C   (%)" -> "C (%)"
             if "Elements" in row_str_vals or any("C (%)" in val for val in row_str_vals):
                 header_row_idx = idx
                 break
@@ -1142,7 +1168,7 @@ def parse_metal_power_excel(uploaded_file):
             df.columns = [str(col).strip() for col in df.iloc[0].values]
             df = df.iloc[1:].reset_index(drop=True)
             
-        df.columns = [str(col).strip() for col in df.columns]
+        df.columns = [_spec_col_name(col) for col in df.columns]   # [CLAUDE FIX B14b] spazi multipli ridotti a uno
         
         # Drop Date/Time column if it exists
         if "Date/Time" in df.columns:
@@ -1158,8 +1184,13 @@ def parse_metal_power_excel(uploaded_file):
         for col in df.columns:
             if "(%)" in col:
                 val_str = str(target_data[col]).strip()
-                # Remove '<', '>', '-', and extra whitespace
-                clean_val = val_str.replace("<", "").replace(">", "").replace("-", "").strip()
+                # [CLAUDE FIX B14b] Prima il "-" veniva tolto ovunque nel valore (es. "1E-3" diventava "1E3" = 1000).
+                # Ora si tolgono solo "<" / ">" iniziali e il "-" da solo (= non misurato) vale 0.
+                # Decisione utente (opzione a): "<0.010" / ">0.050" -> si salva il limite dello strumento (0,010 / 0,050);
+                # nella tabella restano visibili i valori originali con "<" e ">".
+                clean_val = val_str.lstrip("<>").strip().replace(",", ".")
+                if clean_val in ("-", ""):
+                    clean_val = "0"
                 try:
                     composition[col] = float(clean_val)
                 except ValueError:
@@ -1841,13 +1872,10 @@ elif st.session_state.current_page == "RD_DECK":
             if mat_id not in st.session_state.chemical_reports:
                 saved_spec_json = mat_info.get("spectrometer_data_json")
                 if saved_spec_json:
-                    try:
-                        loaded_spec = json.loads(saved_spec_json) if isinstance(saved_spec_json, str) else saved_spec_json
-                        df_loaded = pd.DataFrame(loaded_spec.get("df_records", []))
-                        comp_loaded = loaded_spec.get("comp", {})
-                        st.session_state.chemical_reports[mat_id] = {"df": df_loaded, "comp": comp_loaded}
-                    except Exception:
-                        pass
+                    # [CLAUDE FIX B14b] stessa conversione di _chem_from_json (nomi colonna e ordine ripristinati)
+                    _chem_saved = _chem_from_json(saved_spec_json)
+                    if _chem_saved:
+                        st.session_state.chemical_reports[mat_id] = _chem_saved
             # ------------------------------------------------------------------------------
 
             uploaded_spec = st.file_uploader("Upload Spectrometer Report (Excel/CSV)", type=["xlsx", "csv"], key=f"spec_{mat_id}")
@@ -1884,7 +1912,9 @@ elif st.session_state.current_page == "RD_DECK":
 
                     try:
                         df_json_records = df_spec.to_dict(orient="records") if df_spec is not None else []
-                        spec_payload = json.dumps({"df_records": df_json_records, "comp": comp_dict})
+                        # [CLAUDE FIX B14b] "columns" = ordine originale delle colonne (il database lo perderebbe)
+                        spec_payload = json.dumps({"df_records": df_json_records, "comp": comp_dict,
+                                                   "columns": list(df_spec.columns) if df_spec is not None else []})
                     
                         c_val_db = next((v for k, v in temp_numeric.items() if k.strip().upper() == "C"), 0.0)
                         si_val_db = next((v for k, v in temp_numeric.items() if k.strip().upper() == "SI"), 0.0)
