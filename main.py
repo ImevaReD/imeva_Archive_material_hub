@@ -1556,7 +1556,7 @@ if st.session_state.current_page == "HOME":
                 st.rerun()
         
         st.markdown("<div style='margin-top: 6px;'></div>", unsafe_allow_html=True)
-        if st.button(" Open Area Crush", key="metals_crash_btn", width="stretch"):
+        if st.button("Open Components Warehouse", key="metals_crash_btn", width="stretch"):   # [CLAUDE FIX HOME2] prima " Open Area Crush"
             st.session_state.active_family = "METALS"
             st.session_state.current_page = "area_crush"
             st.rerun()
@@ -3041,7 +3041,11 @@ elif st.session_state.current_page == "area_crush":
         </style>
     """, unsafe_allow_html=True)
 
-    st.markdown(f" Area Crush — {st.session_state.active_family} Family")
+    # [CLAUDE FIX HOME3] Pagina rinominata "Area Components Warehouse" (richiesta utente 01/12/2026; prima "Area Crush",
+    # scritto come testo normale). Ora è un titolo come nelle altre pagine. Rinominate anche le scritte della pagina
+    # ("Crush" -> "Component(s)"); restano invariati i nomi interni (current_page "area_crush", hub_section 'CRUSH',
+    # chiavi dei widget "crush_...") per non toccare database e dati già salvati.
+    st.title(f"Area Components Warehouse — {st.session_state.active_family.title()} Family")
 
     crush_df = fetch_cloud_materials(family=st.session_state.active_family, hub_section="CRUSH")
     allowed_cols = ['id', 'family', 'hub_section', 'grade', 'lotto_number', 'codice', 'description', 'quantity', 'rd_notes']
@@ -3053,8 +3057,8 @@ elif st.session_state.current_page == "area_crush":
         search_codice = st.text_input("🔍 Search by Code", placeholder="Enter codice to filter...")   
     if search_codice and not crush_df.empty:
         crush_df = crush_df[crush_df['codice'].astype(str).str.contains(search_codice, case=False, na=False)]
-    st.markdown("#### 📋 Crush Batch Queue & Quantities")
-    st.info(" Update quantities and notes directly in the table below, then click 'Save Changes'.")
+    st.markdown("#### 📋 Components Batch Queue & Quantities")   # [CLAUDE FIX HOME3] prima "Crush Batch Queue & Quantities"
+    st.info(" Update quantities and notes directly in the table below, then click 'Save Changes to Database'.")   # [CLAUDE FIX HOME3] nome del pulsante come a video
     if not crush_df.empty:
         crush_df = crush_df.reset_index(drop=True)
         crush_df.insert(0, "No.", (crush_df.index + 1).astype(str))
@@ -3130,10 +3134,10 @@ elif st.session_state.current_page == "area_crush":
                         {"id": del_id}
                     )
                 s.commit()
-            st.success("Area Crush data updated and deletions synchronized successfully!")
+            st.success("Components Warehouse data updated and deletions synchronized successfully!")   # [CLAUDE FIX HOME3] prima "Area Crush data updated..."
             st.rerun()
     else:
-        st.warning("No crush records found for this family.")
+        st.warning("No component records found for this family.")   # [CLAUDE FIX HOME3] prima "No crush records..."
     st.write("---")
 
     st.markdown(" 📥 Manual Entry or .txt Batch Import")
@@ -3150,7 +3154,7 @@ elif st.session_state.current_page == "area_crush":
                 desc_in = st.text_input("Description", key="crush_desc")
                 
             note_in = st.text_area("Note", key="crush_note")                        
-            if st.form_submit_button("Add Crush Record"):
+            if st.form_submit_button("Add Component Record"):   # [CLAUDE FIX HOME3] prima "Add Crush Record"
                 with conn.session as s:
                     s.execute(
                         text("""
@@ -3169,14 +3173,14 @@ elif st.session_state.current_page == "area_crush":
                         }
                     )
                     s.commit()
-                st.success("New crush part record added")
+                st.success("New component record added")   # [CLAUDE FIX HOME3] prima "New crush part record added"
                 st.rerun()
                 
     elif entry_mode == "Upload .txt File":
         if "uploader_reset_counter" not in st.session_state:
             st.session_state["uploader_reset_counter"] = 0
         txt_file = st.file_uploader(
-            "Upload Crush .txt File", 
+            "Upload Components .txt File",   # [CLAUDE FIX HOME3] prima "Upload Crush .txt File"
             type=["txt"], 
             key=f"crush_txt_{st.session_state['uploader_reset_counter']}"
         )
@@ -3184,7 +3188,7 @@ elif st.session_state.current_page == "area_crush":
         if txt_file is not None:
             content = txt_file.getvalue().decode("utf-8")
             st.text_area("File Content Preview", content, height=120)
-            if st.button("Import .txt to Crush Database"):
+            if st.button("Import .txt to Components Warehouse"):   # [CLAUDE FIX HOME3] prima "Import .txt to Crush Database"
                 with conn.session as s:
                     for line in content.splitlines():
                         if line.strip():
@@ -3208,5 +3212,5 @@ elif st.session_state.current_page == "area_crush":
                                 )
                     s.commit()      
                 st.session_state["uploader_reset_counter"] += 1
-                st.success("TXT file successfully imported into Area Crush!")
+                st.success("TXT file successfully imported into Area Components Warehouse!")   # [CLAUDE FIX HOME3] prima "...into Area Crush!"
                 st.rerun()
