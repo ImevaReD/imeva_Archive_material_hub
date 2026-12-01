@@ -1449,6 +1449,13 @@ if "current_page" not in st.session_state:
     st.session_state.current_page = "HOME"
 if "selected_material" not in st.session_state:
     st.session_state.selected_material = None
+
+# [CLAUDE FIX UI3] coil aperto nell'R&D Deck: selezione con callback e colore di evidenziazione del suo pulsante
+RD_SELECTED_COLOR = "#FF4B4B"   # colore primario del tema Streamlit (lo stesso del passaggio del mouse)
+
+def _select_rd_material(mat_id):
+    """Callback del pulsante "Analyze & Process Data": imposta il coil aperto prima di ridisegnare la pagina."""
+    st.session_state.selected_material = mat_id
 if "active_family" not in st.session_state:
     st.session_state.active_family = "METALS"
 if "experimental_curves" not in st.session_state:
@@ -1910,8 +1917,16 @@ elif st.session_state.current_page == "RD_DECK":
                     else:
                         st.markdown("*(In Production)*")
 
-                if st.button(f"Analyze & Process Data", key=f"btn_{mat_id}", width="stretch"):
-                    st.session_state.selected_material = mat_id 
+                # [CLAUDE FIX UI3] Il pulsante del coil aperto resta evidenziato con lo stesso colore del passaggio del
+                # mouse (bordo e testo rossi, colore primario del tema #FF4B4B); cliccando il pulsante di un altro coil
+                # l'evidenziazione passa a quello. La selezione è fatta con on_click (eseguito prima di ridisegnare la
+                # pagina): prima veniva impostata dopo il disegno del pulsante, quindi l'evidenziazione sarebbe
+                # comparsa solo all'interazione successiva.
+                if st.session_state.get("selected_material") == mat_id:
+                    st.markdown(f"<style>.st-key-btn_{mat_id} button {{border-color:{RD_SELECTED_COLOR};"
+                                f"color:{RD_SELECTED_COLOR};}}</style>", unsafe_allow_html=True)
+                st.button(f"Analyze & Process Data", key=f"btn_{mat_id}", width="stretch",
+                          on_click=_select_rd_material, args=(mat_id,))
                 
                 st.divider()
 
