@@ -1498,6 +1498,16 @@ if "curves_loaded_from_cloud" not in st.session_state:
 
 
 if st.session_state.current_page == "HOME":
+    #diminuisce lo spazio sopra il logo IMEVA in home page
+    st.markdown("""
+        <style>
+            .block-container,
+            [data-testid="stMainBlockContainer"] {
+                padding-top: 2rem;
+            }
+        </style>
+    """, unsafe_allow_html=True)
+    
     logo_left, logo_mid, logo_right = st.columns([3, 1, 3])
     with logo_mid:
         if os.path.exists("imeva_logo.jpg"):
@@ -1515,11 +1525,11 @@ if st.session_state.current_page == "HOME":
     if os.path.exists("road_2.png"):
         img_left_pad, img_center, img_right_pad = st.columns([1.5, 2, 1.5], vertical_alignment="center")
         with img_center:
-            st.image("road_2.png", width="stretch")#, caption="IMEVA Road Safety Barrier Installation")
+            st.image("road_2.png", width="stretch")
         with img_left_pad:
-            st.markdown("<h1 style='text-align: center; color: #28A745; margin-top: -10px; margin-bottom: 0;'>Materials Hub</h1>", unsafe_allow_html=True)
+            st.markdown("<h1 style='text-align: center; color: #28A745;'>Materials Hub</h1>", unsafe_allow_html=True)
         with img_right_pad:
-            st.markdown("<h1 style='text-align: center; color: #28A745; margin-top: -10px; margin-bottom: 0;'>Materials Hub</h1>", unsafe_allow_html=True)
+            st.markdown("<h1 style='text-align: center; color: #28A745;'>Materials Hub</h1>", unsafe_allow_html=True)
             
     #st.write("---")
     st.markdown("<hr style='margin: 0.5rem 0;'>", unsafe_allow_html=True)
