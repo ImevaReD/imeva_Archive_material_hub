@@ -3062,7 +3062,27 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
     if search_codice and not comp_df.empty:
         comp_df = comp_df[comp_df['codice'].astype(str).str.contains(search_codice, case=False, na=False)]
     st.markdown("#### 📋 Components Batch Queue & Quantities")   # [CLAUDE FIX HOME3] prima "Crush Batch Queue & Quantities"
-    st.info(" Update quantities and notes directly in the table below, then click 'Save Changes to Database'.")   # [CLAUDE FIX HOME3] nome del pulsante come a video
+    # [CLAUDE FIX COMP1] -------------------------------------------------------------------------------------------
+    # Pulsante "Save Changes to Database" attivo SOLO quando nella tabella ci sono modifiche non salvate (celle
+    # cambiate, righe aggiunte o cancellate); dopo il salvataggio torna disattivato. Decisione utente 01/12/2026.
+    # Prima era sempre attivo e la scritta blu restava uguale anche senza nulla da salvare.
+    # - La chiave della tabella ha un numero di versione (comp_editor_ver) che aumenta dopo ogni salvataggio, dopo
+    #   "Add Component Record" e dopo l'import .txt: così le modifiche già salvate non restano "in sospeso" e non
+    #   vengono riapplicate sui dati ricaricati.
+    # - I messaggi di esito (salvataggio, nuovo componente, import) sono mostrati qui dopo il riavvio della pagina:
+    #   prima sparivano subito per lo st.rerun().
+    comp_editor_key = f"comp_data_editor_{st.session_state.setdefault('comp_editor_ver', 0)}"
+    _comp_state = st.session_state.get(comp_editor_key) or {}
+    comp_pending = bool(_comp_state.get("edited_rows") or _comp_state.get("added_rows") or _comp_state.get("deleted_rows"))
+    _comp_msg = st.session_state.pop("comp_last_msg", None)
+    if _comp_msg:
+        st.success(_comp_msg)
+    if comp_pending:
+        st.warning("✏️ There are unsaved changes in the table: click 'Save Changes to Database' to save them.")
+    else:
+        st.info(" Edit quantities and notes directly in the table below: 'Save Changes to Database' becomes active "
+                "when there are changes to save.")
+    # [END CLAUDE FIX COMP1] ---------------------------------------------------------------------------------------
     if not comp_df.empty:
         comp_df = comp_df.reset_index(drop=True)
         comp_df.insert(0, "No.", (comp_df.index + 1).astype(str))
@@ -3083,9 +3103,9 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
             },
             hide_index=True,
             num_rows="dynamic",
-            key="comp_data_editor"
+            key=comp_editor_key   # [CLAUDE FIX COMP1] chiave con versione (prima "comp_data_editor")
         )
-        if st.button("💾 Save Changes to Database", type="primary"):
+        if st.button("💾 Save Changes to Database", type="primary", disabled=not comp_pending):   # [CLAUDE FIX COMP1]
             with conn.session as s:
                 current_ui_ids = []
                 for _, row in edited_comp_df.iterrows():
@@ -3138,7 +3158,9 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
                         {"id": del_id}
                     )
                 s.commit()
-            st.success("Components Warehouse data updated and deletions synchronized successfully!")   # [CLAUDE FIX HOME3] prima "Area Crush data updated..."
+            # [CLAUDE FIX COMP1] messaggio mostrato dopo il riavvio; nuova versione della tabella (nessuna modifica in sospeso)
+            st.session_state["comp_last_msg"] = "Components Warehouse data updated and deletions synchronized successfully!"   # [CLAUDE FIX HOME3] prima "Area Crush data updated..."
+            st.session_state["comp_editor_ver"] += 1
             st.rerun()
     else:
         st.warning("No component records found for this family.")   # [CLAUDE FIX HOME3] prima "No crush records..."
@@ -3177,7 +3199,8 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
                         }
                     )
                     s.commit()
-                st.success("New component record added")   # [CLAUDE FIX HOME3] prima "New crush part record added"
+                st.session_state["comp_last_msg"] = "New component record added"   # [CLAUDE FIX HOME3] prima "New crush part record added"; [COMP1] mostrato dopo il riavvio
+                st.session_state["comp_editor_ver"] = st.session_state.get("comp_editor_ver", 0) + 1   # [CLAUDE FIX COMP1]
                 st.rerun()
                 
     elif entry_mode == "Upload .txt File":
@@ -3216,5 +3239,6 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
                                 )
                     s.commit()      
                 st.session_state["uploader_reset_counter"] += 1
-                st.success("TXT file successfully imported into Area Components Warehouse!")   # [CLAUDE FIX HOME3] prima "...into Area Crush!"
+                st.session_state["comp_last_msg"] = "TXT file successfully imported into Area Components Warehouse!"   # [CLAUDE FIX HOME3] prima "...into Area Crush!"; [COMP1]
+                st.session_state["comp_editor_ver"] = st.session_state.get("comp_editor_ver", 0) + 1   # [CLAUDE FIX COMP1]
                 st.rerun()
