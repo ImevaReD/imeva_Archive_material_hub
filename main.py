@@ -1526,9 +1526,9 @@ if st.session_state.current_page == "HOME":
         img_left_pad, img_center, img_right_pad = st.columns([2.5, 2, 2.5], vertical_alignment="center")
         with img_center:
             st.image("road_2.png", width="stretch")
-        with img_left_pad:
+    with img_left_pad:
             st.markdown("<h2 style='text-align: center; color: #1E7E34;'>Materials Hub</h2>", unsafe_allow_html=True)
-        with img_right_pad:
+    with img_right_pad:
             st.markdown("<h2 style='text-align: center; color: #1E7E34;'>Materials Hub</h2>", unsafe_allow_html=True)
             
     #st.write("---")
