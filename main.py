@@ -1508,7 +1508,7 @@ if st.session_state.current_page == "HOME":
         </style>
     """, unsafe_allow_html=True)
     
-    logo_left, logo_mid, logo_right = st.columns([3, 1, 3])
+    logo_left, logo_mid, logo_right = st.columns([4, 1, 4])
     with logo_mid:
         if os.path.exists("imeva_logo.jpg"):
             st.image("imeva_logo.jpg", width=200)
