@@ -1522,14 +1522,17 @@ if st.session_state.current_page == "HOME":
     st.markdown("<hr style='margin: 0.5rem 0;'>", unsafe_allow_html=True)
 
     # --- BANNER IMAGE (Centered and Compact) ---
+    # [CLAUDE FIX HOME1] Le colonne vengono create SEMPRE (fuori dall'if): il titolo "Materials Hub" compare anche se
+    # l'immagine road_2.png manca. Con i "with" fuori dall'if ma le colonne create dentro, senza immagine la pagina
+    # andrebbe in errore (NameError: img_left_pad non definita). Solo l'immagine resta condizionata all'if.
+    img_left_pad, img_center, img_right_pad = st.columns([2.5, 2, 2.5], vertical_alignment="center")
     if os.path.exists("road_2.png"):
-        img_left_pad, img_center, img_right_pad = st.columns([2.5, 2, 2.5], vertical_alignment="center")
         with img_center:
             st.image("road_2.png", width="stretch")
     with img_left_pad:
-            st.markdown("<h2 style='text-align: center; color: #1E7E34;'>Materials Hub</h2>", unsafe_allow_html=True)
+        st.markdown("<h2 style='text-align: center; color: #1E7E34;'>Materials Hub</h2>", unsafe_allow_html=True)
     with img_right_pad:
-            st.markdown("<h2 style='text-align: center; color: #1E7E34;'>Materials Hub</h2>", unsafe_allow_html=True)
+        st.markdown("<h2 style='text-align: center; color: #1E7E34;'>Materials Hub</h2>", unsafe_allow_html=True)
             
     #st.write("---")
     st.markdown("<hr style='margin: 0.5rem 0;'>", unsafe_allow_html=True)
@@ -1537,7 +1540,7 @@ if st.session_state.current_page == "HOME":
     col1, col2, col3 = st.columns(3)
     with col1:
         st.markdown("### Metals Family")
-        st.caption("Structural Steel, EN 10025 compliance, tensile strain curves, and batch tracking.")
+        st.caption("Structural Steel, EN 10025-2 / EN 10149-2 compliance, tensile strain curves, and batch tracking.")   # [CLAUDE FIX HOME1] norme aggiornate (B16)
         box_rd, box_prod = st.columns(2)
         with box_rd:
             st.info("R&D Deck")
