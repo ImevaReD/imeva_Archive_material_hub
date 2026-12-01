@@ -1350,9 +1350,14 @@ def _card_title_html(info):
     lab_e = _lab_html(lab_e_val, info.get("cert_elong_pct"), _elong_txt(lab_e_val)) \
         if _safe_num(lab_e_val, None) else "-"
     prefix = _html.escape(str(info.get("title_prefix") or ""))
-    return (f'<h4 style="margin:0;"><code>{prefix} [Cert: {float(info.get("cert_yield_MPa") or 0):.0f}, '
+    # [CLAUDE FIX UI1] titolo su due righe (richiesta utente 01/12/2026): 1ª riga coil fino all'ID, 2ª riga i valori
+    # carattere fisso 13px e "nowrap": ogni riga resta intera (su schermi stretti compare una barretta di scorrimento
+    # orizzontale invece di andare a capo a metà)
+    _cs = 'style="font-size:13px;white-space:nowrap;"'
+    return (f'<div style="overflow-x:auto;"><h4 style="margin:0;line-height:1.9;"><code {_cs}>{prefix}</code><br>'
+            f'<code {_cs}>[Cert: {float(info.get("cert_yield_MPa") or 0):.0f}, '
             f'{float(info.get("cert_uts_MPa") or 0):.0f}, {_elong_txt(info.get("cert_elong_pct"))} | '
-            f'Lab: {lab_y}, {lab_u}, {lab_e}]</code></h4>')
+            f'Lab: {lab_y}, {lab_u}, {lab_e}]</code></h4></div>')
 # [END CLAUDE FIX LR1] ---------------------------------------------------------------------------------------------
 
 
@@ -1847,7 +1852,7 @@ elif st.session_state.current_page == "RD_DECK":
 
     with main_col:
         st.subheader("Available Inventory & Promoted Batches")
-        st.caption("Format: `[Cert: YS, UTS | Lab: YS, UTS]`")
+        st.caption("Format: `[Cert: YS, UTS, A% | Lab: YS, UTS, A%]`")   # [CLAUDE FIX UI1] aggiunto A% (EL1)
         # [CLAUDE FIX A1b] Riepilogo: quanti coil sono mostrati e perché gli altri sono esclusi
         st.caption(f"Coil mostrati: **{len(filtered_materials)}** su **{len(combined_materials)}** disponibili (peso residuo > 0).")
         if excluded_log:
@@ -1877,28 +1882,28 @@ elif st.session_state.current_page == "RD_DECK":
                     f"{inv_badge} | **Stock:** {rem_weight/1000.0:.1f} TON / W {rem_len:.1f} mm"   # [CLAUDE FIX W1] W = larghezza
                 )
                 
-                card_col1, card_col2 = st.columns([3, 1])
+                # [CLAUDE FIX UI1] Layout card (richiesta utente 01/12/2026): a sinistra il titolo su due righe, a destra
+                # i pulsanti "View Cert" e "Un-promote" incolonnati uno sotto l'altro, della stessa larghezza.
+                # Prima "View Cert" era accanto al titolo e "Un-promote" in una colonna separata.
+                card_col1, card_col2 = st.columns([2.6, 1])   # [CLAUDE FIX UI1] colonna pulsanti un po' più larga
                 with card_col1:
-                    title_col, prev_col = st.columns([4, 1])
-                    with title_col:
-                        # [CLAUDE FIX LR1] titolo con i valori di laboratorio inferiori al certificato in rosso (▼)
-                        st.markdown(_card_title_html(info), unsafe_allow_html=True)
-                        if _lab_is_low(info.get("lab_yield_MPa"), info.get("cert_yield_MPa")) or \
-                           _lab_is_low(info.get("lab_uts_MPa"), info.get("cert_uts_MPa")) or \
-                           _lab_is_low(info.get("lab_elong_pct"), info.get("cert_elong_pct")):   # [CLAUDE FIX EL1] anche A%
-                            st.caption(f":red[▼ valore di laboratorio inferiore al certificato] — {info.get('lab_source') or ''}")
-                    with prev_col:
-                        cert_url = info.get("datasheet")
-                        if cert_url:
-                            if st.button("🔍 View Cert", key=f"btn_cert_{mat_id}"):
-                                show_cert_modal(info['display_name'], cert_url, info)
-                        else:
-                            st.markdown("*(No Cert)*")
-                            
+                    # [CLAUDE FIX LR1] titolo con i valori di laboratorio inferiori al certificato in rosso (▼)
+                    st.markdown(_card_title_html(info), unsafe_allow_html=True)
+                    if _lab_is_low(info.get("lab_yield_MPa"), info.get("cert_yield_MPa")) or \
+                       _lab_is_low(info.get("lab_uts_MPa"), info.get("cert_uts_MPa")) or \
+                       _lab_is_low(info.get("lab_elong_pct"), info.get("cert_elong_pct")):   # [CLAUDE FIX EL1] anche A%
+                        st.caption(f":red[▼ valore di laboratorio inferiore al certificato] — {info.get('lab_source') or ''}")
+
                 with card_col2:
+                    cert_url = info.get("datasheet")
+                    if cert_url:
+                        if st.button("🔍 View Cert", key=f"btn_cert_{mat_id}", width="stretch"):
+                            show_cert_modal(info['display_name'], cert_url, info)
+                    else:
+                        st.markdown("*(No Cert)*")
                     if info.get("in_rd"):   # [CLAUDE FIX B9] posizione da hub_section
                         # [CLAUDE FIX B12] il testo di aiuto chiarisce che i dati di laboratorio vengono conservati
-                        if st.button("↩️ Un-promote", key=f"demote_rd_{mat_id}", help="Send back to Production Hub (laboratory data are kept)"):
+                        if st.button("↩️ Un-promote", key=f"demote_rd_{mat_id}", width="stretch", help="Send back to Production Hub (laboratory data are kept)"):
                             demote_cloud_material(mat_id)
                             st.toast("Material un-promoted and sent back to Production!")
                             st.rerun()
