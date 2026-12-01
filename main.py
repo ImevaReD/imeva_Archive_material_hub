@@ -1324,21 +1324,35 @@ def _lab_is_low(lab_value, cert_value):
         return False
     return lv < cv
 
+# [CLAUDE FIX EL1] Richiesta utente 01/12/2026: nel titolo della card R&D anche l'ALLUNGAMENTO A% (certificato e
+# laboratorio), oltre a snervamento e resistenza: [Cert: YS, UTS, A% | Lab: YS, UTS, A%].
+# A% di laboratorio inferiore al certificato -> rosso con ▼ (come YS/UTS, LR1).
+# [CLAUDE FIX LAB1] I dati di laboratorio vengono solo dalle prove di trazione del Production Hub (niente stime dog-bone).
+def _elong_txt(v):
+    """Allungamento [%] in forma breve: 25 -> "25%", 24.5 -> "24.5%"; mancante -> "-"."""
+    f = _safe_num(v, None)
+    return "-" if f is None or f <= 0 else f"{round(f, 1):g}%"
+
 def _card_title_html(info):
-    """Titolo della card R&D come prima ([Cert: YS, UTS | Lab: YS, UTS]) con i valori Lab bassi in rosso."""
+    """Titolo della card R&D ([Cert: YS, UTS, A% | Lab: YS, UTS, A%]) con i valori Lab bassi in rosso."""
     _html = html   # [CLAUDE FIX C] modulo html importato in testa al file
-    def _lab_html(lab_v, cert_v):
+    def _lab_html(lab_v, cert_v, txt=None):
         if lab_v is None:
             return "-"
-        txt = f"{float(lab_v):.0f}"
+        txt = txt if txt is not None else f"{float(lab_v):.0f}"
         if _lab_is_low(lab_v, cert_v):
             return f'<span style="color:{LAB_LOW_COLOR};font-weight:700;">{txt}▼</span>'
         return txt
     lab_y = _lab_html(info.get("lab_yield_MPa"), info.get("cert_yield_MPa"))
     lab_u = _lab_html(info.get("lab_uts_MPa"), info.get("cert_uts_MPa"))
+    # [CLAUDE FIX EL1] allungamento ([CLAUDE FIX LAB1] solo dalle prove di trazione: tolto il "≈" delle stime dog-bone)
+    lab_e_val = info.get("lab_elong_pct")
+    lab_e = _lab_html(lab_e_val, info.get("cert_elong_pct"), _elong_txt(lab_e_val)) \
+        if _safe_num(lab_e_val, None) else "-"
     prefix = _html.escape(str(info.get("title_prefix") or ""))
     return (f'<h4 style="margin:0;"><code>{prefix} [Cert: {float(info.get("cert_yield_MPa") or 0):.0f}, '
-            f'{float(info.get("cert_uts_MPa") or 0):.0f} | Lab: {lab_y}, {lab_u}]</code></h4>')
+            f'{float(info.get("cert_uts_MPa") or 0):.0f}, {_elong_txt(info.get("cert_elong_pct"))} | '
+            f'Lab: {lab_y}, {lab_u}, {lab_e}]</code></h4>')
 # [END CLAUDE FIX LR1] ---------------------------------------------------------------------------------------------
 
 
@@ -1630,26 +1644,24 @@ elif st.session_state.current_page == "RD_DECK":
             is_promoted = in_rd
             q_status = _qs_code(row.get('quality_status'))
             
-            lab_data = st.session_state.experimental_curves.get(mat_id, {})
-            # [CLAUDE FIX A6] Valori di laboratorio mostrati in R&D:
-            #   1) medie delle 3 prove di trazione della Quality Verification (se presenti)
-            #   2) altrimenti risultati delle curve dog-bone CSV (come prima)
-            # Lettura con _safe_num: un valore mancante non manda più in errore la pagina (prima: TypeError su None).
+            # [CLAUDE FIX A6] Valori di laboratorio mostrati in R&D = medie delle 3 prove di trazione della
+            # Quality Verification. Lettura con _safe_num: un valore mancante non manda più in errore la pagina.
+            # [CLAUDE FIX LAB1] Decisione utente 01/12/2026: i dati di laboratorio provengono SEMPRE e SOLO dalle prove
+            # inserite nel Production Hub, box "Enter 3 Tensile Test Samples". Prima, se mancavano, venivano usati i
+            # risultati delle curve dog-bone CSV (snervamento/rottura/A% stimati, vedi B15). Le curve dog-bone restano
+            # visibili nella loro sezione del dettaglio coil e nel grafico, ma non sono più i valori "Lab".
             lab_y = _safe_num(row.get('lab_yield_avg_mpa'), None)
             lab_u = _safe_num(row.get('lab_uts_avg_mpa'), None)
             lab_e = _safe_num(row.get('lab_elong_avg_pct'), None)
             lab_source = "Prove di trazione (Quality Verification)" if lab_y is not None else None
-            if lab_y is None and lab_data:
-                lab_y = _safe_num(lab_data.get('sigy_MPa'), None)
-                lab_u = _safe_num(lab_data.get('uts_MPa'), None)
-                lab_e = _safe_num(lab_data.get('elongation_pct'), None)
-                lab_source = "Curve dog-bone (CSV)"
             lab_sy = f"{lab_y:.0f}" if lab_y is not None else "-"
             lab_sf = f"{lab_u:.0f}" if lab_u is not None else "-"
 
+            # [CLAUDE FIX EL1] anche l'allungamento A% (certificato e laboratorio)
+            lab_se = _elong_txt(lab_e)   # [CLAUDE FIX LAB1] tolto il "≈" (niente più valori stimati dalle curve dog-bone)
             display_label = (
                 f"{grade_str}-SP{thick_val:.1f}-{lotto_str} (ID #{seq_id}) "
-                f"[Cert: {cert_sy:.0f}, {cert_sf:.0f} | Lab: {lab_sy}, {lab_sf}]"
+                f"[Cert: {cert_sy:.0f}, {cert_sf:.0f}, {_elong_txt(cert_el)} | Lab: {lab_sy}, {lab_sf}, {lab_se}]"
             )
             
             combined_materials[mat_id] = {
@@ -1795,8 +1807,8 @@ elif st.session_state.current_page == "RD_DECK":
             # letto come "datasheet"); i figli dello split ereditano il certificato del padre.
             cert_match = bool(str(metadata.get("datasheet") or "").strip())
         elif cert_status_filter == "Laboratory":
-            # [CLAUDE FIX A6] usa i valori di laboratorio calcolati sopra (prove di trazione o dog-bone);
-            # sono mostrati solo i coil che hanno almeno un risultato di laboratorio.
+            # [CLAUDE FIX A6] usa i valori di laboratorio calcolati sopra; sono mostrati solo i coil che li hanno.
+            # [CLAUDE FIX LAB1] valori solo dalle prove di trazione del Production Hub (non più dalle curve dog-bone).
             active_yield = metadata.get("lab_yield_MPa") or 0.0
             active_uts = metadata.get("lab_uts_MPa") or 0.0
             active_elong = metadata.get("lab_elong_pct") or 0.0
@@ -1872,7 +1884,8 @@ elif st.session_state.current_page == "RD_DECK":
                         # [CLAUDE FIX LR1] titolo con i valori di laboratorio inferiori al certificato in rosso (▼)
                         st.markdown(_card_title_html(info), unsafe_allow_html=True)
                         if _lab_is_low(info.get("lab_yield_MPa"), info.get("cert_yield_MPa")) or \
-                           _lab_is_low(info.get("lab_uts_MPa"), info.get("cert_uts_MPa")):
+                           _lab_is_low(info.get("lab_uts_MPa"), info.get("cert_uts_MPa")) or \
+                           _lab_is_low(info.get("lab_elong_pct"), info.get("cert_elong_pct")):   # [CLAUDE FIX EL1] anche A%
                             st.caption(f":red[▼ valore di laboratorio inferiore al certificato] — {info.get('lab_source') or ''}")
                     with prev_col:
                         cert_url = info.get("datasheet")
@@ -2005,6 +2018,7 @@ elif st.session_state.current_page == "RD_DECK":
             st.write(f"**Lotto :** {mat_info.get('lotto') or 'N/A'}")
             st.write(f"**Yield Stress ($R_e$):** {mat_info['cert_yield_MPa']} MPa")
             st.write(f"**Tensile Stress ($R_m$):** {mat_info['cert_uts_MPa']} MPa")
+            st.write(f"**Elongation ($A$):** {_elong_txt(mat_info.get('cert_elong_pct'))}")   # [CLAUDE FIX EL1]
 
             # [CLAUDE FIX A6] prove di trazione salvate dalla Quality Verification (ereditate dal padre se coil figlio)
             st.markdown("---")
