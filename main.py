@@ -1517,7 +1517,8 @@ if st.session_state.current_page == "HOME":
         with img_center:
             st.image("road_2.png", width="stretch", caption="IMEVA Road Safety Barrier Installation")
 
-    st.write("---")
+    #st.write("---")
+    st.markdown("<hr style='margin: 0.5rem 0;'>", unsafe_allow_html=True)
 
     col1, col2, col3 = st.columns(3)
     with col1:
