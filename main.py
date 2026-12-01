@@ -1506,7 +1506,7 @@ if st.session_state.current_page == "HOME":
             st.image("imeva.jpg", width=200)
             
     st.markdown("<h1 style='text-align: center; color: #28A745; margin-top: -10px; margin-bottom: 0;'>Materials Hub</h1>", unsafe_allow_html=True)
-    st.markdown("<p style='text-align: center; font-weight: 600;'>Select a material family and choose either the R&D Deck or Production Hub.</p>", unsafe_allow_html=True)
+    st.markdown("<p style='text-align: center; font-weight: 600; margin-top: -10px; margin-bottom: 0;'>Select a material family and choose either the R&D Deck or Production Hub.</p>", unsafe_allow_html=True)
     st.markdown("<p style='text-align: center; color: #666; font-style: italic; margin-top: -10px; margin-bottom: 0;'>Azienda leader nella produzione di barriere stradali — Benvenuti</p>", unsafe_allow_html=True)
     #st.write("---")
     st.markdown("<hr style='margin: 0.5rem 0;'>", unsafe_allow_html=True)
