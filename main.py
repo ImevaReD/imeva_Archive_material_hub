@@ -1508,7 +1508,7 @@ if st.session_state.current_page == "HOME":
         </style>
     """, unsafe_allow_html=True)
     
-    logo_left, logo_mid, logo_right = st.columns([5, 1, 5])
+    logo_left, logo_mid, logo_right = st.columns([3, 1, 3])
     with logo_mid:
         if os.path.exists("imeva_logo.jpg"):
             st.image("imeva_logo.jpg", width=200)
@@ -1523,7 +1523,7 @@ if st.session_state.current_page == "HOME":
 
     # --- BANNER IMAGE (Centered and Compact) ---
     if os.path.exists("road_2.png"):
-        img_left_pad, img_center, img_right_pad = st.columns([1.5, 2, 1.5], vertical_alignment="center")
+        img_left_pad, img_center, img_right_pad = st.columns([2.5, 2, 2.5], vertical_alignment="center")
         with img_center:
             st.image("road_2.png", width="stretch")
         with img_left_pad:
