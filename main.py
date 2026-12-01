@@ -1527,7 +1527,7 @@ if st.session_state.current_page == "HOME":
         with img_center:
             st.image("road_2.png", width="stretch")
         with img_left_pad:
-            st.markdown("<h1 style='text-align: center; color: #1E7E34;'>Materials Hub</h1>", unsafe_allow_html=True)
+            st.markdown("<h2 style='text-align: center; color: #1E7E34;'>Materials Hub</h2>", unsafe_allow_html=True)
         with img_right_pad:
             st.markdown("<h1 style='text-align: center; color: #1E7E34;'>Materials Hub</h1>", unsafe_allow_html=True)
             
