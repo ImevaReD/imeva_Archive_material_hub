@@ -1516,7 +1516,8 @@ if st.session_state.current_page == "HOME":
         img_left_pad, img_center, img_right_pad = st.columns([1.5, 2, 1.5])
         with img_center:
             st.image("road_2.png", width="stretch")#, caption="IMEVA Road Safety Barrier Installation")
-
+        with img_left_pad:
+            st.markdown("<h1 style='text-align: center; color: #28A745; margin-top: -10px; margin-bottom: 0;'>Materials Hub</h1>", unsafe_allow_html=True)
     #st.write("---")
     st.markdown("<hr style='margin: 0.5rem 0;'>", unsafe_allow_html=True)
 
