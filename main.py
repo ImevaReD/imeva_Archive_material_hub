@@ -1515,7 +1515,7 @@ if st.session_state.current_page == "HOME":
     if os.path.exists("road_2.png"):
         img_left_pad, img_center, img_right_pad = st.columns([1.5, 2, 1.5])
         with img_center:
-            st.image("road_2.png", width="stretch", caption="IMEVA Road Safety Barrier Installation")
+            st.image("road_2.png", width="stretch", style='margin-bottom: 0;' caption="IMEVA Road Safety Barrier Installation")
 
     #st.write("---")
     st.markdown("<hr style='margin: 0.5rem 0;'>", unsafe_allow_html=True)
