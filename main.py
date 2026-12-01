@@ -1918,7 +1918,9 @@ elif st.session_state.current_page == "RD_DECK":
     with chart_col:
         st.subheader("Inventory Properties Group Overview")
         if filtered_materials:
-            batches = [info["display_name"] for info in filtered_materials.values()]
+            # [CLAUDE FIX UI2] sotto il grafico solo l'ID del coil (prima: nome completo con grade, lotto e valori
+            # [Cert | Lab], illeggibile e sovrapposto). L'ID è lo stesso delle card (B8).
+            batches = [f"ID #{info['seq_id']}" for info in filtered_materials.values()]
             yields = [info["cert_yield_MPa"] for info in filtered_materials.values()]
             utss = [info["cert_uts_MPa"] for info in filtered_materials.values()]
 
@@ -1932,8 +1934,13 @@ elif st.session_state.current_page == "RD_DECK":
             ax_bar.set_ylabel('Stress [MPa]')
             ax_bar.set_title('Strength Properties Comparison')
             ax_bar.set_xticks(x)
-            ax_bar.set_xticklabels(batches, rotation=15, ha='right', fontsize=8)
-            ax_bar.legend()
+            # [CLAUDE FIX UI2] etichette diritte; inclinate solo con molti coil
+            ax_bar.set_xticklabels(batches, rotation=0 if len(batches) <= 10 else 45,
+                                   ha='center' if len(batches) <= 10 else 'right', fontsize=8)
+            # [CLAUDE FIX UI2] legenda sotto il grafico (prima copriva le prime barre) e spazio sopra le barre per i valori
+            ax_bar.legend(loc="upper center", bbox_to_anchor=(0.5, -0.12 if len(batches) <= 10 else -0.25),
+                          ncol=2, fontsize=8, frameon=False)
+            ax_bar.set_ylim(0, max([v for v in yields + utss if v] or [1]) * 1.15)
             ax_bar.grid(axis='y', linestyle=':', alpha=0.7)
             
             ax_bar.bar_label(rects1, padding=3, fmt='%.0f')
@@ -1941,6 +1948,7 @@ elif st.session_state.current_page == "RD_DECK":
 
             fig_bar.tight_layout()
             st.pyplot(fig_bar)
+            plt.close(fig_bar)   # [CLAUDE FIX UI2] libera la memoria del grafico (come OV1)
             
             st.subheader("📈 Multi-Material Comparative Curves")
             # [CLAUDE FIX OV1] ---------------------------------------------------------------------------------------
