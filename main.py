@@ -3076,7 +3076,16 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
     comp_pending = bool(_comp_state.get("edited_rows") or _comp_state.get("added_rows") or _comp_state.get("deleted_rows"))
     _comp_msg = st.session_state.pop("comp_last_msg", None)
     if _comp_msg:
-        st.success(_comp_msg)
+        # [CLAUDE FIX COMP4] messaggio verde che sparisce da solo dopo circa 4 secondi (richiesta utente 01/12/2026):
+        # riquadro con lo stesso aspetto di st.success e animazione CSS di dissolvenza; alla prima interazione
+        # successiva (qualsiasi clic che aggiorna la pagina) non viene più mostrato. Prima restava fisso.
+        st.markdown(
+            "<style>@keyframes compMsgFade {0%, 80% {opacity: 1; max-height: 120px;}"
+            " 100% {opacity: 0; max-height: 0; padding-top: 0; padding-bottom: 0; margin: 0;}}</style>"
+            "<div style='background-color: rgba(33, 195, 84, 0.1); color: rgb(23, 114, 51); border-radius: 0.5rem;"
+            " padding: 1rem; margin-bottom: 1rem; overflow: hidden;"
+            " animation: compMsgFade 5s ease-in forwards;'>"
+            f"✅ {html.escape(_comp_msg)}</div>", unsafe_allow_html=True)
     if comp_pending:
         st.warning("✏️ There are unsaved changes in the table: click 'Save Changes to Database' to save them.")
     else:
@@ -3094,7 +3103,13 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
                 "family": None,
                 "hub_section": None,
                 "No.": st.column_config.NumberColumn("ID.", disabled=True, width="small"),
-                "grade": "Grade",
+                # [CLAUDE FIX COMP4] colonna Grade con elenco a discesa (stesso elenco GR1); nell'elenco restano anche
+                # i grade "fuori norma" già presenti nella tabella, così le righe esistenti non perdono il valore.
+                # Un nuovo grade fuori norma si inserisce dal form sottostante (voce "Altro (fuori norma)").
+                "grade": st.column_config.SelectboxColumn(
+                    "Grade", options=STEEL_GRADE_OPTIONS + sorted(
+                        {str(g) for g in comp_df["grade"].dropna() if str(g).strip() and str(g) not in STEEL_GRADE_OPTIONS}),
+                    required=True),
                 "lotto_number": "Lotto Padre",
                 "codice": "Codice",
                 "description": "Description",
@@ -3169,18 +3184,29 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
     st.markdown(" 📥 Manual Entry or .txt Batch Import")
     entry_mode = st.radio("Entry Method", ["Manual Form", "Upload .txt File"], horizontal=True, key="comp_mode")
     if entry_mode == "Manual Form":
-        with st.form("comp_manual_form", clear_on_submit=True):
+        # [CLAUDE FIX COMP3] ----------------------------------------------------------------------------------------
+        # Grade scelto dall'elenco a discesa degli acciai (stesso elenco del Manual Form del Production Hub, GR1:
+        # norme UNI EN 10025-2 / 10149-2 + "Altro (fuori norma)"). Richiesta utente 01/12/2026.
+        # Il grade è obbligatorio: senza scelta (o con "Altro" senza nome) il componente non viene salvato.
+        # Per non perdere i dati scritti in caso di errore il form non si svuota più da solo (clear_on_submit=False):
+        # dopo un salvataggio riuscito viene svuotato cambiando la versione delle chiavi (comp_form_ver), come B17.
+        cfv = st.session_state.setdefault("comp_form_ver", 0)
+        with st.form(f"comp_manual_form_{cfv}", clear_on_submit=False):
             c1, c2 = st.columns(2)
             with c1:
-                g_in = st.text_input("Grade", key="comp_g")
-                cod_in = st.text_input("Codice", key="comp_cod")
-                qty_in = st.text_input("Quantity", key="comp_qty")
+                g_in = _grade_select("Grade", key=f"comp_g_{cfv}")   # [CLAUDE FIX COMP3] prima st.text_input("Grade")
+                cod_in = st.text_input("Codice", key=f"comp_cod_{cfv}")
+                qty_in = st.text_input("Quantity", key=f"comp_qty_{cfv}")
             with c2: 
-                lp_in = st.text_input("Lotto Padre", key="comp_lp")
-                desc_in = st.text_input("Description", key="comp_desc")
+                lp_in = st.text_input("Lotto Padre", key=f"comp_lp_{cfv}")
+                desc_in = st.text_input("Description", key=f"comp_desc_{cfv}")
                 
-            note_in = st.text_area("Note", key="comp_note")                        
-            if st.form_submit_button("Add Component Record"):   # [CLAUDE FIX HOME3] prima "Add Crush Record"
+            note_in = st.text_area("Note", key=f"comp_note_{cfv}")                        
+            comp_submit = st.form_submit_button("Add Component Record")   # [CLAUDE FIX HOME3] prima "Add Crush Record"
+            if comp_submit and not g_in:
+                st.error(f"Grade mancante: scegli un acciaio dall'elenco oppure scrivi il nome nel campo '{GRADE_OTHER}'.")
+            elif comp_submit:
+                # [END CLAUDE FIX COMP3] -------------------------------------------------------------------------------
                 with conn.session as s:
                     s.execute(
                         text("""
@@ -3201,6 +3227,7 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
                     s.commit()
                 st.session_state["comp_last_msg"] = "New component record added"   # [CLAUDE FIX HOME3] prima "New crush part record added"; [COMP1] mostrato dopo il riavvio
                 st.session_state["comp_editor_ver"] = st.session_state.get("comp_editor_ver", 0) + 1   # [CLAUDE FIX COMP1]
+                st.session_state["comp_form_ver"] = cfv + 1   # [CLAUDE FIX COMP3] svuota il form al prossimo caricamento
                 st.rerun()
                 
     elif entry_mode == "Upload .txt File":
