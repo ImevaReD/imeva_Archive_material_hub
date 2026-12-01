@@ -63,16 +63,26 @@ UPDATE materials
 SET hub_section = 'PROD'
 WHERE hub_section IS NULL OR hub_section = '';
 
+-- [CLAUDE FIX D] Sicurezza: RLS attiva SENZA la regola pubblica "Enable public access for materials"
+-- (prima: CREATE POLICY ... FOR ALL USING (true) WITH CHECK (true) = tabella leggibile/modificabile da chiunque
+-- con una chiave pubblica). L'app usa l'utente postgres (proprietario) e la chiave secret: non è influenzata.
 ALTER TABLE materials ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Enable public access for materials" ON materials;
 
 ALTER TABLE materials ADD COLUMN IF NOT EXISTS quality_status TEXT;
-
-CREATE POLICY "Enable public access for materials"
-ON materials 
-FOR ALL 
-USING (true) 
-WITH CHECK (true);
+-- [CLAUDE FIX HOME4] sezione dei componenti = 'COMP' (prima 'CRUSH'): vedi HOME4_rinomina_sezione.sql
+-- [CLAUDE FIX B9] quality_status contiene un CODICE: PENDING / VERIFIED / CONDITIONAL / REJECTED
+-- (scritte a video nel codice, QS_LABELS). Posizione del coil = hub_section (PROD / RD / COMP);
+-- is_promoted resta solo per compatibilità ed è sempre allineata (1 = RD). Conversione dati: B9_migrazione_stati.sql
+ALTER TABLE materials DROP CONSTRAINT IF EXISTS materials_quality_status_chk;
+ALTER TABLE materials ADD CONSTRAINT materials_quality_status_chk
+    CHECK (quality_status IS NULL OR quality_status IN ('PENDING', 'VERIFIED', 'CONDITIONAL', 'REJECTED'));
+ALTER TABLE materials DROP CONSTRAINT IF EXISTS materials_hub_section_chk;
+ALTER TABLE materials ADD CONSTRAINT materials_hub_section_chk CHECK (hub_section IN ('PROD', 'RD', 'COMP'));
+ALTER TABLE materials DROP CONSTRAINT IF EXISTS materials_is_promoted_chk;
+ALTER TABLE materials ADD CONSTRAINT materials_is_promoted_chk
+    CHECK (COALESCE(is_promoted, 0) = CASE WHEN hub_section = 'RD' THEN 1 ELSE 0 END);
+ALTER TABLE materials ALTER COLUMN hub_section SET NOT NULL;
 -- [CLAUDE FIX A6] prove di trazione della Quality Verification (create anche automaticamente dall app)
 ALTER TABLE materials
     ADD COLUMN IF NOT EXISTS lab_tensile_json JSONB,

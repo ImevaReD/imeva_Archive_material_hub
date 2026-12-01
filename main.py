@@ -596,7 +596,7 @@ if "reports_loaded_from_cloud" not in st.session_state:
 # Lo split (slitting) divide il coil in coil di larghezza minore: peso figlio = larghezza figlio x (peso / larghezza padre).
 # [END CLAUDE FIX W1] ---------------------------------------------------------------------------------------------
 def fetch_cloud_materials(hub_section="PROD", family='METALS'):
-    """Fetch entries filtered by hub section, including Crush, RD, and Quality Status fields."""
+    """Fetch entries filtered by hub section, including Components Warehouse (COMP), RD, and Quality Status fields."""
     
     if hub_section == "RD":
         query = """
@@ -619,7 +619,7 @@ def fetch_cloud_materials(hub_section="PROD", family='METALS'):
     # Requisito: nell'R&D Deck devono essere visibili sia i coil ancora in produzione (Standby / Verified)
     # sia quelli già passati in R&D (hub_section = 'RD' oppure is_promoted = 1).
     # L'esclusione dei NON CONFORMI e la suddivisione per stato vengono fatte dal filtro "Filter by Status".
-    # L'area CRUSH resta esclusa.
+    # L'Area Components Warehouse (COMP) resta esclusa.
     elif hub_section == "RD_DECK":
         query = """
             SELECT 
@@ -638,13 +638,13 @@ def fetch_cloud_materials(hub_section="PROD", family='METALS'):
         return conn.query(query, params={"fam": family}, ttl=0)
     # [END CLAUDE FIX A1] ---------------------------------------------------------------------------------------
         
-    elif hub_section == "CRUSH":
+    elif hub_section == LOC_COMP:   # [CLAUDE FIX HOME4] prima "CRUSH"
         query = """
             SELECT 
                 id, parent_id, family, hub_section, grade, 
                 lotto_number, lotto_figlio, codice, description, quantity, rd_notes, quality_status
             FROM materials 
-            WHERE hub_section = 'CRUSH' AND family = :fam 
+            WHERE hub_section IN ('COMP', 'CRUSH') AND family = :fam   -- [CLAUDE FIX HOME4] 'CRUSH' = vecchio valore, letto per sicurezza
             ORDER BY id DESC;
         """
         return conn.query(query, params={"fam": family}, ttl=0)
@@ -751,7 +751,7 @@ def insert_cloud_material(
 #   - nel database lo stato è un CODICE: PENDING / VERIFIED / CONDITIONAL / REJECTED;
 #   - le scritte a video (decisione utente 30/11/2026: in italiano) sono solo in QS_LABELS: si possono cambiare
 #     qui senza toccare i dati;
-#   - la posizione è la colonna hub_section (PROD / RD / CRUSH); is_promoted viene scritta sempre insieme
+#   - la posizione è la colonna hub_section (PROD / RD / COMP); is_promoted viene scritta sempre insieme
 #     (1 = RD, 0 = altro) solo per compatibilità. Un vincolo nel database (B9_migrazione_stati.sql) le tiene allineate.
 # Conversione dei dati esistenti: script una tantum B9_migrazione_stati.sql. Le funzioni qui sotto riconoscono
 # comunque anche le vecchie scritte e il vecchio "is_promoted = 1": l'app funziona anche prima della conversione.
@@ -765,7 +765,8 @@ QS_LABELS = {
     QS_CONDITIONAL: "✅⚠️ Verificato con riserva",
     QS_REJECTED: "❌ Non conforme",
 }
-LOC_PROD, LOC_RD, LOC_CRUSH = "PROD", "RD", "CRUSH"
+# [CLAUDE FIX HOME4] sezione dei componenti: 'COMP' (prima 'CRUSH', vecchio nome "Area Crush"; HOME4_rinomina_sezione.sql)
+LOC_PROD, LOC_RD, LOC_COMP = "PROD", "RD", "COMP"
 
 def _qs_code(raw):
     """Stato qualità salvato (codice o vecchia scritta) -> codice QS_*. Vuoto / sconosciuto -> PENDING."""
@@ -1556,9 +1557,9 @@ if st.session_state.current_page == "HOME":
                 st.rerun()
         
         st.markdown("<div style='margin-top: 6px;'></div>", unsafe_allow_html=True)
-        if st.button("Open Components Warehouse", key="metals_crash_btn", width="stretch"):   # [CLAUDE FIX HOME2] prima " Open Area Crush"
+        if st.button("Open Components Warehouse", key="metals_comp_btn", width="stretch"):   # [CLAUDE FIX HOME2] prima " Open Area Crush"; [HOME4] chiave prima "metals_crash_btn"
             st.session_state.active_family = "METALS"
-            st.session_state.current_page = "area_crush"
+            st.session_state.current_page = "COMP_WAREHOUSE"   # [CLAUDE FIX HOME4] prima "area_crush"
             st.rerun()
 
     with col2:
@@ -3008,8 +3009,11 @@ elif st.session_state.current_page == "PROD_HUB":
 #########################################################################################################################################################
 
 #########################################################################################################################################################
-##############################################  AREA CRUSH PAGE #########################################################################################
-elif st.session_state.current_page == "area_crush":
+##############################################  AREA COMPONENTS WAREHOUSE PAGE ##########################################################################
+# [CLAUDE FIX HOME4] Nomi interni allineati al nome a video "Area Components Warehouse" (decisione utente 01/12/2026):
+# pagina "COMP_WAREHOUSE" (prima "area_crush"), sezione 'COMP' (prima 'CRUSH'), chiavi dei campi "comp_..." (prima
+# "crush_..."), variabili comp_df / edited_comp_df (prima crush_df / edited_crush_df).
+elif st.session_state.current_page == "COMP_WAREHOUSE":
     if st.button("← Return to Central Portal"):
         st.session_state.current_page = "HOME"
         st.session_state.selected_material = None
@@ -3044,26 +3048,26 @@ elif st.session_state.current_page == "area_crush":
     # [CLAUDE FIX HOME3] Pagina rinominata "Area Components Warehouse" (richiesta utente 01/12/2026; prima "Area Crush",
     # scritto come testo normale). Ora è un titolo come nelle altre pagine. Rinominate anche le scritte della pagina
     # ("Crush" -> "Component(s)"); restano invariati i nomi interni (current_page "area_crush", hub_section 'CRUSH',
-    # chiavi dei widget "crush_...") per non toccare database e dati già salvati.
+    # chiavi dei widget "crush_...") per non toccare database e dati già salvati. -> Rinominati poi con HOME4.
     st.title(f"Area Components Warehouse — {st.session_state.active_family.title()} Family")
 
-    crush_df = fetch_cloud_materials(family=st.session_state.active_family, hub_section="CRUSH")
+    comp_df = fetch_cloud_materials(family=st.session_state.active_family, hub_section=LOC_COMP)
     allowed_cols = ['id', 'family', 'hub_section', 'grade', 'lotto_number', 'codice', 'description', 'quantity', 'rd_notes']
-    existing_cols = [c for c in allowed_cols if c in crush_df.columns]
-    crush_df = crush_df[existing_cols]
+    existing_cols = [c for c in allowed_cols if c in comp_df.columns]
+    comp_df = comp_df[existing_cols]
 
     col1, col2 = st.columns([2, 2])
     with col1:
         search_codice = st.text_input("🔍 Search by Code", placeholder="Enter codice to filter...")   
-    if search_codice and not crush_df.empty:
-        crush_df = crush_df[crush_df['codice'].astype(str).str.contains(search_codice, case=False, na=False)]
+    if search_codice and not comp_df.empty:
+        comp_df = comp_df[comp_df['codice'].astype(str).str.contains(search_codice, case=False, na=False)]
     st.markdown("#### 📋 Components Batch Queue & Quantities")   # [CLAUDE FIX HOME3] prima "Crush Batch Queue & Quantities"
     st.info(" Update quantities and notes directly in the table below, then click 'Save Changes to Database'.")   # [CLAUDE FIX HOME3] nome del pulsante come a video
-    if not crush_df.empty:
-        crush_df = crush_df.reset_index(drop=True)
-        crush_df.insert(0, "No.", (crush_df.index + 1).astype(str))
-        edited_crush_df = st.data_editor(
-            crush_df,
+    if not comp_df.empty:
+        comp_df = comp_df.reset_index(drop=True)
+        comp_df.insert(0, "No.", (comp_df.index + 1).astype(str))
+        edited_comp_df = st.data_editor(
+            comp_df,
             column_order=["No.", "grade", "lotto_number", "codice", "description", "quantity", "rd_notes"],
             column_config={
                 "id": None,
@@ -3079,12 +3083,12 @@ elif st.session_state.current_page == "area_crush":
             },
             hide_index=True,
             num_rows="dynamic",
-            key="crush_data_editor"
+            key="comp_data_editor"
         )
         if st.button("💾 Save Changes to Database", type="primary"):
             with conn.session as s:
                 current_ui_ids = []
-                for _, row in edited_crush_df.iterrows():
+                for _, row in edited_comp_df.iterrows():
                     row_id = row.get('id')
                     if pd.notna(row_id):
                         current_ui_ids.append(int(row_id))
@@ -3117,7 +3121,7 @@ elif st.session_state.current_page == "area_crush":
                             """),
                             {
                                 "family": st.session_state.active_family,
-                                "hub_section": "CRUSH",
+                                "hub_section": LOC_COMP,   # [CLAUDE FIX HOME4] prima "CRUSH"
                                 "grade": row.get('grade'),
                                 "lotto_number": row.get('lotto_number'),
                                 "codice": row.get('codice'),
@@ -3126,7 +3130,7 @@ elif st.session_state.current_page == "area_crush":
                                 "rd_notes": row.get('rd_notes')
                             }
                         )
-                original_ids = crush_df['id'].dropna().astype(int).tolist()
+                original_ids = comp_df['id'].dropna().astype(int).tolist()
                 deleted_ids = [rid for rid in original_ids if rid not in current_ui_ids]
                 for del_id in deleted_ids:
                     s.execute(
@@ -3141,19 +3145,19 @@ elif st.session_state.current_page == "area_crush":
     st.write("---")
 
     st.markdown(" 📥 Manual Entry or .txt Batch Import")
-    entry_mode = st.radio("Entry Method", ["Manual Form", "Upload .txt File"], horizontal=True, key="crush_mode")
+    entry_mode = st.radio("Entry Method", ["Manual Form", "Upload .txt File"], horizontal=True, key="comp_mode")
     if entry_mode == "Manual Form":
-        with st.form("crush_manual_form", clear_on_submit=True):
+        with st.form("comp_manual_form", clear_on_submit=True):
             c1, c2 = st.columns(2)
             with c1:
-                g_in = st.text_input("Grade", key="crush_g")
-                cod_in = st.text_input("Codice", key="crush_cod")
-                qty_in = st.text_input("Quantity", key="crush_qty")
+                g_in = st.text_input("Grade", key="comp_g")
+                cod_in = st.text_input("Codice", key="comp_cod")
+                qty_in = st.text_input("Quantity", key="comp_qty")
             with c2: 
-                lp_in = st.text_input("Lotto Padre", key="crush_lp")
-                desc_in = st.text_input("Description", key="crush_desc")
+                lp_in = st.text_input("Lotto Padre", key="comp_lp")
+                desc_in = st.text_input("Description", key="comp_desc")
                 
-            note_in = st.text_area("Note", key="crush_note")                        
+            note_in = st.text_area("Note", key="comp_note")                        
             if st.form_submit_button("Add Component Record"):   # [CLAUDE FIX HOME3] prima "Add Crush Record"
                 with conn.session as s:
                     s.execute(
@@ -3163,7 +3167,7 @@ elif st.session_state.current_page == "area_crush":
                         """),
                         {
                             "family": st.session_state.active_family,
-                            "hub_section": "CRUSH",
+                            "hub_section": LOC_COMP,   # [CLAUDE FIX HOME4] prima "CRUSH"
                             "grade": g_in,
                             "lotto_number": lp_in,
                             "codice": cod_in,
@@ -3182,7 +3186,7 @@ elif st.session_state.current_page == "area_crush":
         txt_file = st.file_uploader(
             "Upload Components .txt File",   # [CLAUDE FIX HOME3] prima "Upload Crush .txt File"
             type=["txt"], 
-            key=f"crush_txt_{st.session_state['uploader_reset_counter']}"
+            key=f"comp_txt_{st.session_state['uploader_reset_counter']}"
         )
         
         if txt_file is not None:
@@ -3201,7 +3205,7 @@ elif st.session_state.current_page == "area_crush":
                                     """),
                                     {
                                         "family": st.session_state.active_family,
-                                        "hub_section": "CRUSH",
+                                        "hub_section": LOC_COMP,   # [CLAUDE FIX HOME4] prima "CRUSH"
                                         "grade": parts[0].strip(),
                                         "lotto_number": parts[1].strip(),
                                         "codice": parts[2].strip(),
