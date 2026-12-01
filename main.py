@@ -1508,7 +1508,7 @@ if st.session_state.current_page == "HOME":
         </style>
     """, unsafe_allow_html=True)
     
-    logo_left, logo_mid, logo_right = st.columns([4, 1, 4])
+    logo_left, logo_mid, logo_right = st.columns([5, 1, 5])
     with logo_mid:
         if os.path.exists("imeva_logo.jpg"):
             st.image("imeva_logo.jpg", width=200)
@@ -1527,9 +1527,9 @@ if st.session_state.current_page == "HOME":
         with img_center:
             st.image("road_2.png", width="stretch")
         with img_left_pad:
-            st.markdown("<h1 style='text-align: center; color: #28A745;'>Materials Hub</h1>", unsafe_allow_html=True)
+            st.markdown("<h1 style='text-align: center; color: #1E7E34;'>Materials Hub</h1>", unsafe_allow_html=True)
         with img_right_pad:
-            st.markdown("<h1 style='text-align: center; color: #28A745;'>Materials Hub</h1>", unsafe_allow_html=True)
+            st.markdown("<h1 style='text-align: center; color: #1E7E34;'>Materials Hub</h1>", unsafe_allow_html=True)
             
     #st.write("---")
     st.markdown("<hr style='margin: 0.5rem 0;'>", unsafe_allow_html=True)
