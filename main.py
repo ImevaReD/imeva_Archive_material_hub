@@ -1503,7 +1503,7 @@ if st.session_state.current_page == "HOME":
         <style>
             .block-container,
             [data-testid="stMainBlockContainer"] {
-                padding-top: 2rem;
+                padding-top: 3rem;
             }
         </style>
     """, unsafe_allow_html=True)
