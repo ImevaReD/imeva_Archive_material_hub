@@ -3049,7 +3049,7 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
     # scritto come testo normale). Ora è un titolo come nelle altre pagine. Rinominate anche le scritte della pagina
     # ("Crush" -> "Component(s)"); restano invariati i nomi interni (current_page "area_crush", hub_section 'CRUSH',
     # chiavi dei widget "crush_...") per non toccare database e dati già salvati. -> Rinominati poi con HOME4.
-    st.title(f"Area Components Warehouse — {st.session_state.active_family.title()} Family")
+    st.header("Area Components Warehouse")   # [CLAUDE FIX COMP2] richiesta utente: tolto "— Metals Family" e carattere più piccolo (st.header invece di st.title)
 
     comp_df = fetch_cloud_materials(family=st.session_state.active_family, hub_section=LOC_COMP)
     allowed_cols = ['id', 'family', 'hub_section', 'grade', 'lotto_number', 'codice', 'description', 'quantity', 'rd_notes']
