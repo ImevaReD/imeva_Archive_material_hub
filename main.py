@@ -1597,8 +1597,10 @@ elif st.session_state.current_page == "RD_DECK":
         st.rerun()
         
     family_name = st.session_state.active_family.title()
-    st.title(f"{family_name} R&D Laboratory Deck")
-    st.write("---")
+    # [CLAUDE FIX UI4] titolo più piccolo (st.header, come "Area Components Warehouse") e linea subito sotto il titolo
+    # (prima st.title + st.write("---") con molto spazio in mezzo). Richiesta utente 02/12/2026.
+    st.header(f"{family_name} R&D Laboratory Deck")
+    st.markdown("<hr style='margin: 0 0 1rem 0;'>", unsafe_allow_html=True)
     
     # [CLAUDE FIX A1] Prima: fetch_cloud_materials(family=...) -> caricava la query PROD (default hub_section="PROD").
     # Ora: sorgente dedicata "RD_DECK" = coil in produzione + coil in R&D (vedi fetch_cloud_materials).
@@ -2418,12 +2420,14 @@ elif st.session_state.current_page == "PROD_HUB":
         st.rerun()
         
     family_name = st.session_state.active_family.title()
-    st.title(f"{family_name} — Production Hub")
+    # [CLAUDE FIX UI4] titolo più piccolo (st.header) e linea subito sotto il titolo (prima st.title + st.write("---"));
+    # il riepilogo dello split (B7) è ora sotto la linea, così titolo e linea restano vicini.
+    st.header(f"{family_name} — Production Hub")
+    st.markdown("<hr style='margin: 0 0 1rem 0;'>", unsafe_allow_html=True)
     # [CLAUDE FIX B7] riepilogo dell'ultimo split (con sfrido), mostrato una volta dopo il riavvio della pagina
     _split_msg = st.session_state.pop("split_last_msg", None)
     if _split_msg:
         st.success(_split_msg)
-    st.write("---")
     
     prod_df = fetch_cloud_materials(family=st.session_state.active_family)
     
@@ -3050,6 +3054,7 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
     # ("Crush" -> "Component(s)"); restano invariati i nomi interni (current_page "area_crush", hub_section 'CRUSH',
     # chiavi dei widget "crush_...") per non toccare database e dati già salvati. -> Rinominati poi con HOME4.
     st.header("Area Components Warehouse")   # [CLAUDE FIX COMP2] richiesta utente: tolto "— Metals Family" e carattere più piccolo (st.header invece di st.title)
+    st.markdown("<hr style='margin: 0 0 1rem 0;'>", unsafe_allow_html=True)   # [CLAUDE FIX UI4] linea sotto il titolo, come in R&D e Production
 
     comp_df = fetch_cloud_materials(family=st.session_state.active_family, hub_section=LOC_COMP)
     allowed_cols = ['id', 'family', 'hub_section', 'grade', 'lotto_number', 'codice', 'description', 'quantity', 'rd_notes']
