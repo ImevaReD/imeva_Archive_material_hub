@@ -2485,7 +2485,7 @@ elif st.session_state.current_page == "PROD_HUB":
     st.markdown(" Warehouse Coil Situation")
     st.caption("💡 *Click **'Manage Group'** on any card below to open the split and management window for its coils.*")
     if not grouped_storage.empty:
-        cols_per_row = 3
+        cols_per_row = 4   # [CLAUDE FIX UI5] card del Warehouse per riga: 4 (prima 3), richiesta utente 02/12/2026
         card_rows = [grouped_storage.iloc[i:i+cols_per_row] for i in range(0, len(grouped_storage), cols_per_row)]
         
         coil_svg = """<svg width="75" height="62" viewBox="0 0 120 100" style="margin: 0 4px 4px 0; filter: drop-shadow(1px 2px 2px rgba(0,0,0,0.15));">
@@ -2513,19 +2513,28 @@ elif st.session_state.current_page == "PROD_HUB":
                     is_low = (tot_w_tons <= 20.0) or (count < 2)
                     border_color = "#ff4b4b" if is_low else "#2e7d32"
                     bg_color = "#fff5f5" if is_low else "#f1f8e9"  
-                    coil_icons_html = "".join([coil_svg for _ in range(int(count))])
+                    # [CLAUDE FIX UI6] card tutte della stessa altezza, così i pulsanti "Manage / Split Group" sono allineati:
+                    #   - riga delle icone ad altezza fissa con al massimo WH_MAX_ICONS icone; se i coil sono di più
+                    #     compare "+N" (prima una icona per coil: con molti coil le icone andavano a capo e la card cresceva);
+                    #   - riquadro "LOTTO & ID DETAILS" ad altezza fissa (barra di scorrimento se i coil sono tanti).
+                    WH_MAX_ICONS = 3
+                    shown_icons = min(int(count), WH_MAX_ICONS)
+                    extra_icons = int(count) - shown_icons
+                    coil_icons_html = "".join([coil_svg for _ in range(shown_icons)]) + (
+                        f'<span style="font-size: 15px; font-weight: bold; color: #555; margin-left: 4px;">+{extra_icons}</span>'
+                        if extra_icons > 0 else "")
                     
                     card_html = f"""<div style="border: 2px solid {border_color}; background-color: {bg_color}; padding: 14px; border-radius: 8px; text-align: left; box-shadow: 0 2px 4px rgba(0,0,0,0.06); width: 100%; box-sizing: border-box; margin-bottom: 6px;">
 <div style="font-weight: bold; color: #111; font-size: 16px; margin-bottom: 8px;">
 {grade} | {thick} mm | W {length:.0f} mm
 </div>
-<div style="margin-bottom: 8px; display: flex; justify-content: flex-start; align-items: center; flex-wrap: wrap;">
+<div style="margin-bottom: 8px; display: flex; justify-content: flex-start; align-items: center; flex-wrap: nowrap; height: 66px; overflow: hidden;">
 {coil_icons_html}
 </div>
 <div style="font-size: 13px; color: #333; margin-bottom: 8px;">
 <b>Coils:</b> <span style="color: {'#ff4b4b' if count < 2 else '#1f77b4'}; font-weight: bold;">{count}</span> | <b>Weight:</b> <span style="color: {border_color}; font-weight: bold;">{tot_w_tons:.3f} t</span>
 </div>
-<div style="font-size: 12px; color: #111; line-height: 1.6; max-height: 90px; overflow-y: auto; background: rgba(255,255,255,0.85); padding: 8px; border-radius: 6px; border: 1px solid #ddd;">
+<div style="font-size: 12px; color: #111; line-height: 1.6; height: 90px; box-sizing: border-box; overflow-y: auto; background: rgba(255,255,255,0.85); padding: 8px; border-radius: 6px; border: 1px solid #ddd;">
 <b style="color: #000; font-size: 12px;">LOTTO & ID DETAILS:</b><br/>{lots_list}
 </div>
 </div>"""      
