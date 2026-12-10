@@ -2676,15 +2676,43 @@ elif st.session_state.current_page == "PROD_HUB":
                             effective_ref_e = ref_e * (1.0 - elong_allowance_pct / 100.0)   # [CLAUDE FIX B1b] 5 % del valore (prima: ref_e - 5 punti)
 
                             averages_txt = f"Medie: σ_yield {avg_y:.1f} MPa | σ_uts {avg_u:.1f} MPa | A {avg_e:.1f} %"
+                            # [CLAUDE FIX QV1] -----------------------------------------------------------------------
+                            # Esito con il dettaglio di OGNI valore (segnalazione utente 09/12/2026): prima il messaggio
+                            # diceva "Averages are (slightly) below the supplier certificate values" anche quando solo
+                            # uno dei tre valori era basso (es. allungamento), facendo sembrare bassi anche snervamento
+                            # e rottura. La regola dell'esito NON cambia (B1/B2): verificato se tutti >= certificato,
+                            # con riserva se tutti >= minimo con tolleranza, altrimenti non conforme.
+                            #   ✅ >= certificato   ⚠️ sotto il certificato ma >= minimo   ❌ sotto il minimo accettato
+                            _qv_checks = [
+                                ("Snervamento", avg_y, ref_y, effective_ref_y, "MPa"),
+                                ("Rottura", avg_u, ref_u, effective_ref_u, "MPa"),
+                                ("Allungamento", avg_e, ref_e, effective_ref_e, "%"),
+                            ]
+                            _qv_parts, _qv_below, _qv_fail = [], [], []
+                            for _nm, _avg, _cert, _min, _un in _qv_checks:
+                                if _avg >= _cert:
+                                    _qv_parts.append(f"✅ {_nm} {_avg:.1f} {_un} ≥ certificato {_cert:.1f}")
+                                elif _avg >= _min:
+                                    _qv_parts.append(f"⚠️ {_nm} {_avg:.1f} {_un} < certificato {_cert:.1f}, ma ≥ minimo {_min:.2f}")
+                                    _qv_below.append(_nm.lower())
+                                else:
+                                    _qv_parts.append(f"❌ {_nm} {_avg:.1f} {_un} < minimo accettato {_min:.2f}")
+                                    _qv_fail.append(_nm.lower())
+                            detail_txt = "  \n".join(_qv_parts)   # una riga per valore
+                            # [END CLAUDE FIX QV1] -------------------------------------------------------------------
                             if avg_y >= ref_y and avg_u >= ref_u and avg_e >= ref_e:
                                 new_status_val = QS_VERIFIED   # [CLAUDE FIX B9] codice nel database, scritta da QS_LABELS
-                                result_kind, result_msg = "success", f"**{QS_LABELS[QS_VERIFIED]}** — Averages meet the supplier certificate values! {averages_txt}"   # [CLAUDE FIX B2] riferimento = certificato
+                                result_kind, result_msg = "success", (f"**{QS_LABELS[QS_VERIFIED]}** — tutti i valori raggiungono "
+                                                                      f"quelli del certificato del fornitore.  \n{detail_txt}")   # [CLAUDE FIX QV1]
                             elif avg_y >= effective_ref_y and avg_u >= effective_ref_u and avg_e >= effective_ref_e:
                                 new_status_val = QS_CONDITIONAL   # [CLAUDE FIX B9]
-                                result_kind, result_msg = "info", f"**{QS_LABELS[QS_CONDITIONAL]}** (within allowance) — Averages are slightly below the supplier certificate values but within the acceptable {stress_allowance_mpa:.0f} MPa / {elong_allowance_pct:.0f}% of certificate elongation (min {effective_ref_e:.2f} %) engineering tolerance buffer. {averages_txt}"   # [CLAUDE FIX B1] valori dalle costanti
+                                result_kind, result_msg = "info", (f"**{QS_LABELS[QS_CONDITIONAL]}** — sotto il certificato ma entro "
+                                                                   f"la tolleranza ({stress_allowance_mpa:.0f} MPa / {elong_allowance_pct:.0f} % "
+                                                                   f"dell'allungamento): {', '.join(_qv_below)}.  \n{detail_txt}")   # [CLAUDE FIX QV1]
                             else:
                                 new_status_val = QS_REJECTED   # [CLAUDE FIX B9]
-                                result_kind, result_msg = "error", f"**{QS_LABELS[QS_REJECTED]}** — Averages are below the supplier certificate values beyond the allowed tolerance. {averages_txt}"   # [CLAUDE FIX B2] testo chiarito
+                                result_kind, result_msg = "error", (f"**{QS_LABELS[QS_REJECTED]}** — sotto il minimo accettato: "
+                                                                    f"{', '.join(_qv_fail)}.  \n{detail_txt}")   # [CLAUDE FIX QV1]
                             
                             # --- SAVE STATUS TO DATABASE INSTANTLY ---
                             # [CLAUDE FIX A6] Oltre allo stato vengono salvate le 3 prove, le medie, i riferimenti del
