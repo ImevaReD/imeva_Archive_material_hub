@@ -1599,6 +1599,9 @@ elif st.session_state.current_page == "RD_DECK":
     family_name = st.session_state.active_family.title()
     # [CLAUDE FIX UI4] titolo più piccolo (st.header, come "Area Components Warehouse") e linea subito sotto il titolo
     # (prima st.title + st.write("---") con molto spazio in mezzo). Richiesta utente 02/12/2026.
+    # [CLAUDE FIX UI7] sottotitoli delle sezioni R&D più piccoli (richiesta utente 14/12/2026): dopo UI4 il titolo di pagina è
+    # st.header e i sottotitoli st.subheader avevano quasi la stessa grandezza. Ora le sezioni usano st.markdown("#### …"),
+    # come "Enter 3 Tensile Test Samples" nel Production Hub; testi e icone invariati.
     st.header(f"{family_name} R&D Laboratory Deck")
     st.markdown("<hr style='margin: 0 0 1rem 0;'>", unsafe_allow_html=True)
     
@@ -1880,7 +1883,7 @@ elif st.session_state.current_page == "RD_DECK":
     main_col, chart_col = st.columns([1, 1])
 
     with main_col:
-        st.subheader("Available Inventory & Promoted Batches")
+        st.markdown("#### Available Inventory & Promoted Batches")   # [CLAUDE FIX UI7] prima st.subheader (sottotitolo più piccolo)
         st.caption("Format: `[Cert: YS, UTS, A% | Lab: YS, UTS, A%]`")   # [CLAUDE FIX UI1] aggiunto A% (EL1)
         # [CLAUDE FIX A1b] Riepilogo: quanti coil sono mostrati e perché gli altri sono esclusi
         st.caption(f"Coil mostrati: **{len(filtered_materials)}** su **{len(combined_materials)}** disponibili (peso residuo > 0).")
@@ -1953,7 +1956,7 @@ elif st.session_state.current_page == "RD_DECK":
                 st.divider()
 
     with chart_col:
-        st.subheader("Inventory Properties Group Overview")
+        st.markdown("#### Inventory Properties Group Overview")   # [CLAUDE FIX UI7] prima st.subheader (sottotitolo più piccolo)
         if filtered_materials:
             # [CLAUDE FIX UI2] sotto il grafico solo l'ID del coil (prima: nome completo con grade, lotto e valori
             # [Cert | Lab], illeggibile e sovrapposto). L'ID è lo stesso delle card (B8).
@@ -1987,7 +1990,7 @@ elif st.session_state.current_page == "RD_DECK":
             st.pyplot(fig_bar)
             plt.close(fig_bar)   # [CLAUDE FIX UI2] libera la memoria del grafico (come OV1)
             
-            st.subheader("📈 Multi-Material Comparative Curves")
+            st.markdown("#### 📈 Multi-Material Comparative Curves")   # [CLAUDE FIX UI7] prima st.subheader (sottotitolo più piccolo)
             # [CLAUDE FIX OV1] ---------------------------------------------------------------------------------------
             # PROBLEMA (segnalato dall'utente): il grafico "Experimental Stress-Strain Overlay" disegnava SEMPRE le
             # curve di tutti i coil filtrati che hanno dati dog-bone, senza legame con il coil scelto con
@@ -2057,12 +2060,14 @@ elif st.session_state.current_page == "RD_DECK":
         mat_id = mat_info["id"]
         
         st.write("---")
-        st.header(f"📊 Detailed Review Deck: {mat_info['display_name']}")
+        # [CLAUDE FIX UI7] intestazione della scheda del coil: prima st.header (grande come il titolo di pagina e su due righe),
+        # ora "###": più piccola del titolo di pagina e più grande delle sezioni "####" che contiene.
+        st.markdown(f"### 📊 Detailed Review Deck: {mat_info['display_name']}")
         
         props_col, action_col = st.columns([1, 1])
         
         with props_col:
-            st.subheader("📜 Material Mill Certificate Parameters")
+            st.markdown("#### 📜 Material Mill Certificate Parameters")   # [CLAUDE FIX UI7] prima st.subheader (sottotitolo più piccolo)
             st.write(f"**Structural Grade:** {mat_info['grade']}")
             st.write(f"**Nominal Thickness:** {mat_info['thickness']} mm")
             st.write(f"**Lotto :** {mat_info.get('lotto') or 'N/A'}")
@@ -2072,7 +2077,7 @@ elif st.session_state.current_page == "RD_DECK":
 
             # [CLAUDE FIX A6] prove di trazione salvate dalla Quality Verification (ereditate dal padre se coil figlio)
             st.markdown("---")
-            st.subheader("🧪 Laboratory Tensile Tests")
+            st.markdown("#### 🧪 Laboratory Tensile Tests")   # [CLAUDE FIX UI7] prima st.subheader (sottotitolo più piccolo)
             _lab = mat_info.get("lab_tensile") or {}
             if _lab.get("tests"):
                 _rows = [{"Prova": f"Test {i+1}", "Yield [MPa]": t.get("yield_mpa"), "UTS [MPa]": t.get("uts_mpa"), "A [%]": t.get("elong_pct")}
@@ -2097,7 +2102,7 @@ elif st.session_state.current_page == "RD_DECK":
                 st.info("Nessuna prova di trazione salvata per questo coil (Production Hub → Quality Verification Hub).")
 
             st.markdown("---")
-            st.subheader("Log Material Usage")
+            st.markdown("#### Log Material Usage")   # [CLAUDE FIX UI7] prima st.subheader (sottotitolo più piccolo)
             
             init_w = float(mat_info.get("coil_weight_kg") or 0.0)
             init_l = float(mat_info.get("coil_length_mm") or 0.0)
@@ -2145,7 +2150,7 @@ elif st.session_state.current_page == "RD_DECK":
                         st.error(f"Failed to record consumption: {e}")
 
             st.markdown("---")
-            st.subheader("🔬 Chemical Composition Analysis")
+            st.markdown("#### 🔬 Chemical Composition Analysis")   # [CLAUDE FIX UI7] prima st.subheader (sottotitolo più piccolo)
 
             # --- FIX: Synchronize session state report with the currently selected material ---
             if "chemical_reports" not in st.session_state:
@@ -2266,7 +2271,7 @@ elif st.session_state.current_page == "RD_DECK":
                 }
             
                 if numeric_comp:
-                    st.markdown("#### 📊 Alloy Elements Distribution (Excluding Base Iron)")
+                    st.markdown("##### 📊 Alloy Elements Distribution (Excluding Base Iron)")   # [CLAUDE FIX UI7] prima "####": resta più piccolo della sezione che lo contiene
                     fig_chem, ax_chem = plt.subplots(figsize=(6, 3))
                     ax_chem.bar(list(numeric_comp.keys()), list(numeric_comp.values()), color="#28A745")
                     ax_chem.set_ylabel("Concentration [%]")
@@ -2278,7 +2283,7 @@ elif st.session_state.current_page == "RD_DECK":
                 st.info("No spectrometer report uploaded yet for this material.")
 
         with action_col:
-            st.subheader("Dog Bone Tensile Test CSV Processing")
+            st.markdown("#### Dog Bone Tensile Test CSV Processing")   # [CLAUDE FIX UI7] prima st.subheader (sottotitolo più piccolo)
             st.caption("Upload multiple CSV files corresponding to dog bone specimens for this material.")
             
             uploaded_dogbones = st.file_uploader(
@@ -2386,7 +2391,7 @@ elif st.session_state.current_page == "RD_DECK":
                 plot_col, deck_col = st.columns([1, 1])
                 
                 with plot_col:
-                    st.subheader("📈 Averaged Stress-Strain Trajectory")
+                    st.markdown("#### 📈 Averaged Stress-Strain Trajectory")   # [CLAUDE FIX UI7] prima st.subheader (sottotitolo più piccolo)
                     fig, ax = plt.subplots(figsize=(6, 4.5))
                     
                     ax.plot(results["avg_strain"], results["avg_stress"] * 1000.0, label="Raw Engineering Average", color="navy", linestyle="--")
@@ -2399,7 +2404,7 @@ elif st.session_state.current_page == "RD_DECK":
                     st.pyplot(fig)
 
                 with deck_col:
-                    st.subheader("💾 LS-DYNA Keyword Deck Export")
+                    st.markdown("#### 💾 LS-DYNA Keyword Deck Export")   # [CLAUDE FIX UI7] prima st.subheader (sottotitolo più piccolo)
                     st.caption("MAT_024 card automatically generated from experimental curves.")
                     st.text_area("Keyword Output Preview", results["deck"], height=280)
                     
