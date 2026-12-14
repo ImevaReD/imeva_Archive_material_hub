@@ -2429,6 +2429,10 @@ elif st.session_state.current_page == "PROD_HUB":
     # il riepilogo dello split (B7) è ora sotto la linea, così titolo e linea restano vicini.
     st.header(f"{family_name} — Production Hub")
     st.markdown("<hr style='margin: 0 0 1rem 0;'>", unsafe_allow_html=True)
+    # [CLAUDE FIX UI9] linee di separazione tra i riquadri del Production Hub (richiesta utente 14/12/2026): spazio
+    # sopra la linea invariato (2rem), nessuno spazio sotto (prima st.write("---"): 2rem sopra e 2rem sotto, cioè
+    # molto spazio tra la linea e il titolo successivo). Sotto resta solo lo spazio standard tra gli elementi.
+    PROD_SECTION_HR = "<hr style='margin: 2rem 0 0 0;'>"
     # [CLAUDE FIX B7] riepilogo dell'ultimo split (con sfrido), mostrato una volta dopo il riavvio della pagina
     _split_msg = st.session_state.pop("split_last_msg", None)
     if _split_msg:
@@ -2561,7 +2565,7 @@ elif st.session_state.current_page == "PROD_HUB":
     else:
         st.info("No active coils currently in storage.")
     
-    st.write("---")
+    st.markdown(PROD_SECTION_HR, unsafe_allow_html=True)   # [CLAUDE FIX UI9] prima st.write("---")
     # [CLAUDE FIX UI8] nuovo ordine dei riquadri del Production Hub (richiesta utente 14/12/2026):
     # Warehouse Coil Situation -> Manual Form Entry & File Upload -> Production Batch Queue (con Actions & Edits)
     # -> Quality Verification Hub (ora espandibile). Prima: Warehouse -> Quality Verification -> Production Batch
@@ -2709,7 +2713,7 @@ elif st.session_state.current_page == "PROD_HUB":
                 except Exception as e:
                     st.error(f"Error reading upload file: {e}")
 
-    st.write("---")
+    st.markdown(PROD_SECTION_HR, unsafe_allow_html=True)   # [CLAUDE FIX UI9] prima st.write("---")
 
     st.markdown(f"###  Production Batch Queue ({family_name})")
     st.caption("💡 *Rows highlighted in light red indicate any Lotto at or below the 20 Ton low-stock threshold.*")
@@ -2770,7 +2774,7 @@ elif st.session_state.current_page == "PROD_HUB":
         st.dataframe(styled_df, width="stretch", hide_index=True)
     else:
         st.info("No production batches in database queue.")
-    st.write("---")
+    st.markdown(PROD_SECTION_HR, unsafe_allow_html=True)   # [CLAUDE FIX UI9] prima st.write("---")
     st.markdown(" Actions & Edits")
     
     with st.container(border=True):
@@ -2849,7 +2853,7 @@ elif st.session_state.current_page == "PROD_HUB":
         else:
             st.info("No production batches found in the current view.")
 
-    st.write("---")
+    st.markdown(PROD_SECTION_HR, unsafe_allow_html=True)   # [CLAUDE FIX UI9] prima st.write("---")
 
     # [CLAUDE FIX UI8] riquadro espandibile come "Manual Form Entry" (richiesta utente 14/12/2026); prima
     # st.container(border=True) sempre aperto con il titolo st.markdown(" Quality Verification Hub (Tensile Testing)").
