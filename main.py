@@ -826,7 +826,11 @@ def _rd_gate(quality_status):
 #   - allungamento:            media prove >= valore certificato - 5 % DEL VALORE (es. 25 % -> minimo 23,75 %)
 #     [CLAUDE FIX B1b] correzione su indicazione utente: prima veniva sottratto 5 punti percentuali (25 % -> 20 %)
 QV_STRESS_ALLOWANCE_MPA = 10.0
-QV_ELONG_ALLOWANCE_PCT = 5.0
+# [CLAUDE FIX QV3] tolleranza sull'allungamento portata dal 5 % al 10 % DEL VALORE di certificato (decisione utente
+# 14/12/2026; es. 31 % -> minimo 27,9 %, prima 29,45 %). Snervamento / resistenza invariati (10 MPa). Calcolo, testi
+# a video e dati salvati con le prove si aggiornano da soli perché usano questa costante. Le verifiche già salvate
+# restano come sono (in lab_tensile_json.allowance resta la tolleranza usata in quel momento).
+QV_ELONG_ALLOWANCE_PCT = 10.0   # [CLAUDE FIX QV3] prima 5.0
 # [END CLAUDE FIX B1] ---------------------------------------------------------------------------------------------
 
 def split_cloud_material(parent_id, children_list, auto_promote_rd=True):
@@ -2861,7 +2865,7 @@ elif st.session_state.current_page == "PROD_HUB":
     # st.container(border=True) sempre aperto con il titolo st.markdown(" Quality Verification Hub (Tensile Testing)").
     with st.expander(" Quality Verification Hub (Tensile Testing)", expanded=False):
         # [CLAUDE FIX B1] testo generato dalle costanti di tolleranza (non più scritto a mano)
-        # [CLAUDE FIX B1b] il 5 % dell'allungamento è relativo al valore di certificato
+        # [CLAUDE FIX B1b] la percentuale dell'allungamento (QV_ELONG_ALLOWANCE_PCT, 10 % da QV3) è relativa al valore di certificato
         st.caption(f" *Input 3 tensile test measurements. Fields start blank. Includes a professional {QV_STRESS_ALLOWANCE_MPA:.0f} MPa (yield / UTS) / {QV_ELONG_ALLOWANCE_PCT:.0f}% of the certificate elongation industrial engineering allowance buffer.*")
 
         if not prod_df.empty:
@@ -2983,6 +2987,16 @@ elif st.session_state.current_page == "PROD_HUB":
                             effective_ref_y = ref_y - stress_allowance_mpa
                             effective_ref_u = ref_u - stress_allowance_mpa
                             effective_ref_e = ref_e * (1.0 - elong_allowance_pct / 100.0)   # [CLAUDE FIX B1b] 5 % del valore (prima: ref_e - 5 punti)
+                            # [CLAUDE FIX QV3] medie e soglie arrotondate a 4 decimali prima del confronto: senza
+                            # arrotondamento un valore UGUALE al minimo poteva risultare inferiore per l'aritmetica del
+                            # computer (es. 31 x 0,9 = 27,900000000000002 > media 27,9 -> "Non conforme" invece che "con riserva").
+                            # Anche i valori del certificato: le colonne REAL del database li restituiscono con errori
+                            # di rappresentazione (es. 31,2 -> 31,200000762...), e una media di 31,2 risultava "sotto".
+                            ref_y, ref_u, ref_e = round(ref_y, 4), round(ref_u, 4), round(ref_e, 4)
+                            avg_y, avg_u, avg_e = round(avg_y, 4), round(avg_u, 4), round(avg_e, 4)
+                            effective_ref_y = round(effective_ref_y, 4)
+                            effective_ref_u = round(effective_ref_u, 4)
+                            effective_ref_e = round(effective_ref_e, 4)
 
                             averages_txt = f"Medie: σ_yield {avg_y:.1f} MPa | σ_uts {avg_u:.1f} MPa | A {avg_e:.1f} %"
                             # [CLAUDE FIX QV1] -----------------------------------------------------------------------
