@@ -2562,8 +2562,298 @@ elif st.session_state.current_page == "PROD_HUB":
         st.info("No active coils currently in storage.")
     
     st.write("---")
+    # [CLAUDE FIX UI8] nuovo ordine dei riquadri del Production Hub (richiesta utente 14/12/2026):
+    # Warehouse Coil Situation -> Manual Form Entry & File Upload -> Production Batch Queue (con Actions & Edits)
+    # -> Quality Verification Hub (ora espandibile). Prima: Warehouse -> Quality Verification -> Production Batch
+    # Queue -> Actions & Edits -> Manual Form Entry. Blocchi spostati senza modifiche al loro contenuto (i tre blocchi
+    # sono indipendenti: usano solo prod_df, caricato sopra).
+    with st.expander(" Manual Form Entry & File Upload (New Batch)", expanded=False):
+        entry_tab1, entry_tab2 = st.tabs(["Manual Form Entry", "📁 File Upload (.txt / .csv / .xlsx)"])
+        
+        with entry_tab1:
+            # [CLAUDE FIX B17] clear_on_submit disattivato: se i dati sono incompleti i valori inseriti restano nel form.
+            # Dopo un salvataggio riuscito il form viene svuotato cambiando la sua chiave (contatore "manual_form_ver").
+            if "manual_form_ver" not in st.session_state:
+                st.session_state.manual_form_ver = 0
+            with st.form(f"prod_form_manual_{st.session_state.manual_form_ver}", clear_on_submit=False):
+                ca, cb = st.columns(2)
+                with ca:
+                    grade = _grade_select("1. Material Grade / Name")   # [CLAUDE FIX GR1] elenco a discesa (prima testo libero)
+                    thickness = st.number_input("2. Thickness [mm]", value=None, step=0.1)
+                    sig_yield = st.number_input("3. Yield Stress σ_yield [MPa]", value=None, step=5.0)
+                    sig_fail = st.number_input("4. Ultimate Stress σ_uts [MPa]", value=None, step=5.0)
+                    elongation = st.number_input("5. Elongation [%]", value=None, step=0.5)
+                with cb:
+                    lotto_padre = st.text_input("6. Lotto Father", value="")
+                    lotto_figlio = st.text_input("7. Component Code", value="")
+                    provider = st.text_input("8. Material Supplier", value="")
+                    coil_weight_tons = st.number_input("9. Coil Weight [TON]", value=None, step=10.0, format="%.3f")
+                    # [CLAUDE FIX W1] coil_length_mm = LARGHEZZA coil: prima "10. Coil Length [mm]"
+                    coil_length = st.number_input("10. Coil Width [mm]", value=None, step=10.0)
+                
+                uploaded_cert = st.file_uploader("Upload Test Certificate (.pdf, .png, .jpg)", type=["pdf", "png", "jpg", "jpeg"])
+                
+                if st.form_submit_button("💾 Save Batch", width="stretch"):
+                    # [CLAUDE FIX B17] controllo campi obbligatori prima di salvare
+                    new_coil_errors = _validate_new_coil(grade, thickness, sig_yield, sig_fail, elongation,
+                                                         lotto_padre, lotto_figlio, coil_weight_tons, coil_length)
+                    if new_coil_errors:
+                        st.error("❌ Coil NON salvato. Correggi i dati:\n\n- " + "\n- ".join(new_coil_errors))
+                    else:   # [CLAUDE FIX B17] salvataggio solo se i dati sono completi
+                        cert_url = None
+                        active_lotto_label = lotto_padre if lotto_padre else (lotto_figlio if lotto_figlio else "batch")
+                        if uploaded_cert is not None:
+                            cert_url = upload_certificate_to_cloud(uploaded_cert, active_lotto_label)
+
+                        coil_weight_kg_val = (coil_weight_tons * 1000.0) if coil_weight_tons else 0.0
+
+                        insert_cloud_material(
+                            grade, thickness, sig_yield, sig_fail, elongation, 
+                            lotto_padre=lotto_padre, lotto_figlio=lotto_figlio, provider=provider, 
+                            family=st.session_state.active_family,
+                            cert_path=cert_url,
+                            coil_weight=coil_weight_kg_val,
+                            coil_length_mm=coil_length
+                        )
+                        st.cache_data.clear()
+                        # [CLAUDE FIX C1] se il certificato era stato allegato ma l'upload è fallito, il coil è comunque
+                        # registrato: si mostra un avviso e NON si fa rerun (altrimenti l'errore sparirebbe subito).
+                        st.session_state.manual_form_ver += 1   # [CLAUDE FIX B17] svuota il form al prossimo caricamento
+                        if uploaded_cert is not None and not cert_url:
+                            st.warning(f"⚠️ Coil registrato con stato '{QS_LABELS[QS_PENDING]}', ma il certificato NON è stato caricato (vedi errore sopra). "
+                                       "Puoi caricarlo dopo da 'Edit Selected Batch Values'.")
+                        else:
+                            st.toast(f"✅ Batch registered into Production database with '{QS_LABELS[QS_PENDING]}' status!")   # [CLAUDE FIX B9]
+                            st.rerun()
+
+        with entry_tab2:
+            if "file_uploader_key" not in st.session_state:
+                st.session_state.file_uploader_key = 0
+
+            uploaded_file = st.file_uploader("Upload Batch Import File", type=["txt", "csv", "xlsx"], key=f"uploader_{st.session_state.file_uploader_key}")  
+            if uploaded_file is not None:
+                try:
+                    filename = uploaded_file.name.lower()
+                    if filename.endswith(".txt") or filename.endswith(".csv"):
+                        df_upload = pd.read_csv(
+                            uploaded_file, 
+                            header=None,
+                            names=["grade", "thickness", "yield_ns", "uts_ns", "elong_ns", "lotto_number", "lotto_figlio", "provider", "coil_weight_TON", "coil_length_mm"]
+                        )
+                    elif filename.endswith(".xlsx"):
+                        df_upload = pd.read_excel(uploaded_file)
+                        if "lotto_figlio" not in df_upload.columns:
+                            df_upload["lotto_figlio"] = None
+                        if "coil_weight_kg" in df_upload.columns and "coil_weight_TON" not in df_upload.columns:
+                            df_upload = df_upload.rename(columns={"coil_weight_kg": "coil_weight_TON"})
+                        # [CLAUDE FIX W1] il file Excel può usare la colonna "coil_width_mm" (nuova) o "coil_length_mm" (vecchia)
+                        if "coil_width_mm" in df_upload.columns and "coil_length_mm" not in df_upload.columns:
+                            df_upload = df_upload.rename(columns={"coil_width_mm": "coil_length_mm"})
+
+                    for col in ["grade", "lotto_number", "lotto_figlio", "provider"]:
+                        if col in df_upload.columns:
+                            df_upload[col] = df_upload[col].astype(str).str.strip()
+                            df_upload[col] = df_upload[col].apply(lambda x: None if x in ["nan", "None", ""] else x)
+
+                    # [CLAUDE FIX W1] in anteprima la colonna larghezza è mostrata come "coil_width_mm"
+                    st.dataframe(df_upload.rename(columns={"coil_length_mm": "coil_width_mm"}), width="stretch", hide_index=True)
+
+                    if st.button("Import Batches to Database", width="stretch"):
+                        success_count = 0
+                        skipped_rows = []   # [CLAUDE FIX B17] righe scartate per dati mancanti
+                        for _, r in df_upload.iterrows():
+                            try:
+                                def safe_float(val):
+                                    if pd.isna(val) or str(val).strip().lower() in ["nan", "none", ""]:
+                                        return 0.0
+                                    cleaned = ''.join(c for c in str(val) if c.isdigit() or c in '.-')
+                                    return float(cleaned) if cleaned else 0.0
+
+                                grade = str(r.get("grade", "Unknown"))
+                                thickness = safe_float(r.get("thickness", 0.0))
+                                yield_val = safe_float(r.get("yield_mpa") if "yield_mpa" in r else r.get("yield_ns", 0.0))
+                                uts_val = safe_float(r.get("uts_mpa") if "uts_mpa" in r else r.get("uts_ns", 0.0))
+                                elong_val = safe_float(r.get("elongation_pct") if "elongation_pct" in r else r.get("elong_ns", 0.0))
+                                
+                                lotto_num = r.get("lotto_number")
+                                lotto_son = r.get("lotto_figlio")
+                                provider = str(r.get("provider", ""))
+                                w_tons = safe_float(r.get("coil_weight_TON", 0.0))
+                                l_mm = safe_float(r.get("coil_length_mm", 0.0))   # [CLAUDE FIX W1] = larghezza coil [mm]
+
+                                # [CLAUDE FIX B17] stesse regole del Manual Form: le righe incomplete vengono saltate
+                                row_errors = _validate_new_coil(r.get("grade"), thickness, yield_val, uts_val, elong_val,
+                                                                lotto_num, lotto_son, w_tons, l_mm)
+                                if row_errors:
+                                    skipped_rows.append(f"Riga {int(_) + 1} (lotto {lotto_num or lotto_son or '-'}): " + "; ".join(row_errors))
+                                    continue
+                                
+                                insert_cloud_material(
+                                    grade=grade, thickness=thickness, yield_mpa=yield_val, uts_mpa=uts_val, elongation=elong_val,
+                                    lotto_padre=lotto_num, lotto_figlio=lotto_son, provider=provider,
+                                    family=st.session_state.active_family, cert_path=None,
+                                    coil_weight=w_tons * 1000.0, coil_length_mm=l_mm
+                                )
+                                success_count += 1
+                            except Exception as ex:
+                                st.error(f"Error importing row: {ex}")
+                        
+                        # [CLAUDE FIX B17] se ci sono righe scartate non si fa rerun, così l'elenco resta visibile
+                        if skipped_rows:
+                            st.warning(f"⚠️ {len(skipped_rows)} righe NON importate per dati mancanti o non validi:\n\n- " + "\n- ".join(skipped_rows))
+                        if success_count > 0:
+                            st.success(f"Successfully imported {success_count} batches!")
+                            st.cache_data.clear()
+                            if not skipped_rows:
+                                st.rerun()
+                except Exception as e:
+                    st.error(f"Error reading upload file: {e}")
+
+    st.write("---")
+
+    st.markdown(f"###  Production Batch Queue ({family_name})")
+    st.caption("💡 *Rows highlighted in light red indicate any Lotto at or below the 20 Ton low-stock threshold.*")
+    search_query = st.text_input("🔍 Search by ID, Lotto Number, or Component Code", value="")
+    
+    dropdown_options_df = pd.DataFrame()
+    if not prod_df.empty:
+        prod_df['current_weight_kg'] = prod_df['rd_remaining_weight_kg'].fillna(prod_df['coil_weight_kg'])
+        prod_df['current_length_mm'] = prod_df['rd_remaining_length_mm'].fillna(prod_df['coil_length_mm'])
+        prod_df['current_weight_kg'] = prod_df['current_weight_kg'].apply(lambda x: 0.0 if x <= 0.001 else x)
+        prod_df['current_length_mm'] = prod_df['current_length_mm'].apply(lambda x: 0.0 if x <= 0.01 else x)
+
+        prod_df['current_weight_tons'] = prod_df['current_weight_kg'] / 1000.0
+
+        display_df = prod_df[[
+            "id", "grade", "thickness", "yield_mpa", "uts_mpa", "elongation_pct", 
+            "current_weight_tons", "current_length_mm", "lotto_number", "lotto_figlio", "provider", 
+            "rd_remaining_weight_kg", "is_promoted", "quality_status", "hub_section"   # [CLAUDE FIX A2b] + hub_section
+        ]].copy()
+        
+        display_df = display_df.sort_values(by="id").reset_index(drop=True)
+        
+        display_df["ID"] = display_df["id"].astype(int)   # [CLAUDE FIX B8] ID # = numero del coil nel database (colonna id): fisso, uguale in tutta l'app (prima: posizione nell'elenco, cambiava)
+        display_df["real_db_id"] = display_df["id"]
+
+
+        # [CLAUDE FIX C] usa la funzione determine_status unica (definita prima di "upload chemical composition")
+        display_df["Status"] = display_df.apply(determine_status, axis=1)
+        display_df = display_df.drop(columns=["id", "rd_remaining_weight_kg", "is_promoted", "quality_status", "hub_section"])   # [CLAUDE FIX A2b]
+        
+        display_df = display_df.rename(columns={
+            "current_weight_tons": "Remaining Weight [TON]",
+            "current_length_mm": "Width [mm]",          # [CLAUDE FIX W1] prima "Remaining Length [mm]"
+            "lotto_number": "Lotto Father",
+            "lotto_figlio": "Component Code"
+        })
+        if search_query.strip():
+            q = search_query.strip().lower()
+            mask = (
+                display_df["ID"].astype(str).str.lower().str.contains(q) |
+                display_df["Lotto Father"].astype(str).str.lower().str.contains(q) | 
+                display_df["Component Code"].astype(str).str.lower().str.contains(q)
+            )
+            display_df = display_df[mask]
+        dropdown_options_df = display_df.copy()
+        cols_order = [
+            "ID", "grade", "thickness", "yield_mpa", "uts_mpa", "elongation_pct", 
+            "Remaining Weight [TON]", "Width [mm]", "Lotto Father", "Component Code", "provider", "Status", "real_db_id"
+        ]
+        table_display_view = display_df[[c for c in cols_order if c in display_df.columns and c != "real_db_id"]]
+        #EZIO LOW STOCK 
+        def highlight_low_stock(row):
+            w_tons = row.get('Remaining Weight [TON]', 0)
+            if 0.0001 < w_tons <= 20.0:
+                return ['background-color: #ffebee'] * len(row)
+            return [''] * len(row)
+        styled_df = table_display_view.style.apply(highlight_low_stock, axis=1)
+        st.dataframe(styled_df, width="stretch", hide_index=True)
+    else:
+        st.info("No production batches in database queue.")
+    st.write("---")
+    st.markdown(" Actions & Edits")
+    
     with st.container(border=True):
-        st.markdown(" Quality Verification Hub (Tensile Testing)")
+        table_df = dropdown_options_df if not dropdown_options_df.empty else pd.DataFrame()
+        if not table_df.empty:
+            batch_options = {}
+            default_index = 0
+            preset_id = st.session_state.get("preset_selected_id", None)
+            for seq_idx, (_, row) in enumerate(table_df.iterrows(), 1):
+                db_id = int(row["real_db_id"])
+                grade = str(row.get("grade", ""))
+                father = str(row.get("Lotto Father", ""))
+                son = str(row.get("Component Code", ""))
+                father_str = father if father != "None" and father != "" else ""
+                son_str = son if son != "None" and son != "" else "" 
+                if father_str and son_str:
+                    lotto_str = f"{father_str} → {son_str}"
+                elif son_str:
+                    lotto_str = son_str
+                else:
+                    lotto_str = father_str if father_str else "No Lotto"     
+                # [CLAUDE FIX B8] prima "ID #{seq_idx}": numerazione ripartiva da 1 sui risultati della ricerca
+                label = f"ID #{int(row['ID'])} | {grade} | Lotto: {lotto_str}"
+                batch_options[label] = db_id
+                if preset_id is not None and db_id == int(preset_id):
+                    default_index = seq_idx - 1
+            selected_label = st.selectbox(
+                "Select Production Batch", 
+                options=list(batch_options.keys()), 
+                index=default_index,
+                key="actions_batch_select_box"
+            )
+            selected_prod_id = batch_options[selected_label]
+            if preset_id is not None:
+                st.session_state.preset_selected_id = None
+            matching_rows = prod_df[prod_df['id'] == selected_prod_id]
+            if not matching_rows.empty:
+                selected_row = matching_rows.iloc[0]
+                is_already_promoted = _is_in_rd(selected_row)   # [CLAUDE FIX B9] posizione da hub_section
+                act_col1, act_col2 = st.columns(2)
+                with act_col1:
+                    if is_already_promoted:
+                        st.info("Already in R&D")
+                    else:
+                        _render_move_to_rd_button(selected_row, selected_prod_id)   # [CLAUDE FIX C2] codice comune
+                with act_col2:
+                    if "confirm_delete_id" not in st.session_state:
+                        st.session_state.confirm_delete_id = None
+
+                    if st.session_state.confirm_delete_id == selected_prod_id:
+                        st.warning("Are you sure?")
+                        col_yes, col_no = st.columns(2)
+                        with col_yes:
+                            if st.button("Yes, Delete", key=f"yes_del_{selected_prod_id}", width="stretch"):
+                                delete_cloud_material(selected_prod_id)
+                                st.session_state.confirm_delete_id = None
+                                st.success("Batch deleted!")
+                                st.cache_data.clear()
+                                st.rerun()
+                        with col_no:
+                            if st.button("Cancel", key=f"no_del_{selected_prod_id}", width="stretch"):
+                                st.session_state.confirm_delete_id = None
+                                st.rerun()
+                    else:
+                        if st.button("🗑 Delete Batch", width="stretch"):
+                            st.session_state.confirm_delete_id = selected_prod_id
+                            st.rerun()
+
+                with st.expander("✏️ Edit Selected Batch Values"):
+                    _render_edit_form(selected_row, selected_prod_id)   # [CLAUDE FIX C2] codice comune
+
+                with st.expander(" Split Coil (Father -> Sons)", expanded=False):
+                    _render_split_form(selected_row, selected_prod_id)   # [CLAUDE FIX C2] codice comune
+            else:
+                st.warning("Selected batch details not found in production data.")
+        else:
+            st.info("No production batches found in the current view.")
+
+    st.write("---")
+
+    # [CLAUDE FIX UI8] riquadro espandibile come "Manual Form Entry" (richiesta utente 14/12/2026); prima
+    # st.container(border=True) sempre aperto con il titolo st.markdown(" Quality Verification Hub (Tensile Testing)").
+    with st.expander(" Quality Verification Hub (Tensile Testing)", expanded=False):
         # [CLAUDE FIX B1] testo generato dalle costanti di tolleranza (non più scritto a mano)
         # [CLAUDE FIX B1b] il 5 % dell'allungamento è relativo al valore di certificato
         st.caption(f" *Input 3 tensile test measurements. Fields start blank. Includes a professional {QV_STRESS_ALLOWANCE_MPA:.0f} MPa (yield / UTS) / {QV_ELONG_ALLOWANCE_PCT:.0f}% of the certificate elongation industrial engineering allowance buffer.*")
@@ -2620,7 +2910,9 @@ elif st.session_state.current_page == "PROD_HUB":
                 # [CLAUDE FIX A6] prove di trazione già salvate per il coil selezionato
                 _saved_lab = _lab_tests_from_json(qv_row.get("lab_tensile_json"))
                 if _saved_lab.get("tests"):
-                    with st.expander(f"🧪 Ultima verifica salvata ({_saved_lab.get('date', '-')}) — {_qs_label(_saved_lab.get('result'))}", expanded=False):   # [CLAUDE FIX B9]
+                    # [CLAUDE FIX UI8] st.popover invece di st.expander: ora la Quality Verification è dentro un riquadro
+                    # espandibile e Streamlit non ammette un expander dentro un altro (errore). Il pulsante apre un pannello.
+                    with st.popover(f"🧪 Ultima verifica salvata ({_saved_lab.get('date', '-')}) — {_qs_label(_saved_lab.get('result'))}"):   # [CLAUDE FIX B9]
                         _rows = [{"Prova": f"Test {i+1}", "Yield [MPa]": t.get("yield_mpa"), "UTS [MPa]": t.get("uts_mpa"), "A [%]": t.get("elong_pct")}
                                  for i, t in enumerate(_saved_lab["tests"])]
                         _avg = _saved_lab.get("avg", {})
@@ -2828,291 +3120,6 @@ elif st.session_state.current_page == "PROD_HUB":
 
         else:
             st.info("No batches available for quality verification.")
-    st.write("---")
-
-
-    st.markdown(f"###  Production Batch Queue ({family_name})")
-    st.caption("💡 *Rows highlighted in light red indicate any Lotto at or below the 20 Ton low-stock threshold.*")
-    search_query = st.text_input("🔍 Search by ID, Lotto Number, or Component Code", value="")
-    
-    dropdown_options_df = pd.DataFrame()
-    if not prod_df.empty:
-        prod_df['current_weight_kg'] = prod_df['rd_remaining_weight_kg'].fillna(prod_df['coil_weight_kg'])
-        prod_df['current_length_mm'] = prod_df['rd_remaining_length_mm'].fillna(prod_df['coil_length_mm'])
-        prod_df['current_weight_kg'] = prod_df['current_weight_kg'].apply(lambda x: 0.0 if x <= 0.001 else x)
-        prod_df['current_length_mm'] = prod_df['current_length_mm'].apply(lambda x: 0.0 if x <= 0.01 else x)
-
-        prod_df['current_weight_tons'] = prod_df['current_weight_kg'] / 1000.0
-
-        display_df = prod_df[[
-            "id", "grade", "thickness", "yield_mpa", "uts_mpa", "elongation_pct", 
-            "current_weight_tons", "current_length_mm", "lotto_number", "lotto_figlio", "provider", 
-            "rd_remaining_weight_kg", "is_promoted", "quality_status", "hub_section"   # [CLAUDE FIX A2b] + hub_section
-        ]].copy()
-        
-        display_df = display_df.sort_values(by="id").reset_index(drop=True)
-        
-        display_df["ID"] = display_df["id"].astype(int)   # [CLAUDE FIX B8] ID # = numero del coil nel database (colonna id): fisso, uguale in tutta l'app (prima: posizione nell'elenco, cambiava)
-        display_df["real_db_id"] = display_df["id"]
-
-
-        # [CLAUDE FIX C] usa la funzione determine_status unica (definita prima di "upload chemical composition")
-        display_df["Status"] = display_df.apply(determine_status, axis=1)
-        display_df = display_df.drop(columns=["id", "rd_remaining_weight_kg", "is_promoted", "quality_status", "hub_section"])   # [CLAUDE FIX A2b]
-        
-        display_df = display_df.rename(columns={
-            "current_weight_tons": "Remaining Weight [TON]",
-            "current_length_mm": "Width [mm]",          # [CLAUDE FIX W1] prima "Remaining Length [mm]"
-            "lotto_number": "Lotto Father",
-            "lotto_figlio": "Component Code"
-        })
-        if search_query.strip():
-            q = search_query.strip().lower()
-            mask = (
-                display_df["ID"].astype(str).str.lower().str.contains(q) |
-                display_df["Lotto Father"].astype(str).str.lower().str.contains(q) | 
-                display_df["Component Code"].astype(str).str.lower().str.contains(q)
-            )
-            display_df = display_df[mask]
-        dropdown_options_df = display_df.copy()
-        cols_order = [
-            "ID", "grade", "thickness", "yield_mpa", "uts_mpa", "elongation_pct", 
-            "Remaining Weight [TON]", "Width [mm]", "Lotto Father", "Component Code", "provider", "Status", "real_db_id"
-        ]
-        table_display_view = display_df[[c for c in cols_order if c in display_df.columns and c != "real_db_id"]]
-        #EZIO LOW STOCK 
-        def highlight_low_stock(row):
-            w_tons = row.get('Remaining Weight [TON]', 0)
-            if 0.0001 < w_tons <= 20.0:
-                return ['background-color: #ffebee'] * len(row)
-            return [''] * len(row)
-        styled_df = table_display_view.style.apply(highlight_low_stock, axis=1)
-        st.dataframe(styled_df, width="stretch", hide_index=True)
-    else:
-        st.info("No production batches in database queue.")
-    st.write("---")
-    st.markdown(" Actions & Edits")
-    
-    with st.container(border=True):
-        table_df = dropdown_options_df if not dropdown_options_df.empty else pd.DataFrame()
-        if not table_df.empty:
-            batch_options = {}
-            default_index = 0
-            preset_id = st.session_state.get("preset_selected_id", None)
-            for seq_idx, (_, row) in enumerate(table_df.iterrows(), 1):
-                db_id = int(row["real_db_id"])
-                grade = str(row.get("grade", ""))
-                father = str(row.get("Lotto Father", ""))
-                son = str(row.get("Component Code", ""))
-                father_str = father if father != "None" and father != "" else ""
-                son_str = son if son != "None" and son != "" else "" 
-                if father_str and son_str:
-                    lotto_str = f"{father_str} → {son_str}"
-                elif son_str:
-                    lotto_str = son_str
-                else:
-                    lotto_str = father_str if father_str else "No Lotto"     
-                # [CLAUDE FIX B8] prima "ID #{seq_idx}": numerazione ripartiva da 1 sui risultati della ricerca
-                label = f"ID #{int(row['ID'])} | {grade} | Lotto: {lotto_str}"
-                batch_options[label] = db_id
-                if preset_id is not None and db_id == int(preset_id):
-                    default_index = seq_idx - 1
-            selected_label = st.selectbox(
-                "Select Production Batch", 
-                options=list(batch_options.keys()), 
-                index=default_index,
-                key="actions_batch_select_box"
-            )
-            selected_prod_id = batch_options[selected_label]
-            if preset_id is not None:
-                st.session_state.preset_selected_id = None
-            matching_rows = prod_df[prod_df['id'] == selected_prod_id]
-            if not matching_rows.empty:
-                selected_row = matching_rows.iloc[0]
-                is_already_promoted = _is_in_rd(selected_row)   # [CLAUDE FIX B9] posizione da hub_section
-                act_col1, act_col2 = st.columns(2)
-                with act_col1:
-                    if is_already_promoted:
-                        st.info("Already in R&D")
-                    else:
-                        _render_move_to_rd_button(selected_row, selected_prod_id)   # [CLAUDE FIX C2] codice comune
-                with act_col2:
-                    if "confirm_delete_id" not in st.session_state:
-                        st.session_state.confirm_delete_id = None
-
-                    if st.session_state.confirm_delete_id == selected_prod_id:
-                        st.warning("Are you sure?")
-                        col_yes, col_no = st.columns(2)
-                        with col_yes:
-                            if st.button("Yes, Delete", key=f"yes_del_{selected_prod_id}", width="stretch"):
-                                delete_cloud_material(selected_prod_id)
-                                st.session_state.confirm_delete_id = None
-                                st.success("Batch deleted!")
-                                st.cache_data.clear()
-                                st.rerun()
-                        with col_no:
-                            if st.button("Cancel", key=f"no_del_{selected_prod_id}", width="stretch"):
-                                st.session_state.confirm_delete_id = None
-                                st.rerun()
-                    else:
-                        if st.button("🗑 Delete Batch", width="stretch"):
-                            st.session_state.confirm_delete_id = selected_prod_id
-                            st.rerun()
-
-                with st.expander("✏️ Edit Selected Batch Values"):
-                    _render_edit_form(selected_row, selected_prod_id)   # [CLAUDE FIX C2] codice comune
-
-                with st.expander(" Split Coil (Father -> Sons)", expanded=False):
-                    _render_split_form(selected_row, selected_prod_id)   # [CLAUDE FIX C2] codice comune
-            else:
-                st.warning("Selected batch details not found in production data.")
-        else:
-            st.info("No production batches found in the current view.")
-
-    st.write("---")
-    
- 
-    with st.expander(" Manual Form Entry & File Upload (New Batch)", expanded=False):
-        entry_tab1, entry_tab2 = st.tabs(["Manual Form Entry", "📁 File Upload (.txt / .csv / .xlsx)"])
-        
-        with entry_tab1:
-            # [CLAUDE FIX B17] clear_on_submit disattivato: se i dati sono incompleti i valori inseriti restano nel form.
-            # Dopo un salvataggio riuscito il form viene svuotato cambiando la sua chiave (contatore "manual_form_ver").
-            if "manual_form_ver" not in st.session_state:
-                st.session_state.manual_form_ver = 0
-            with st.form(f"prod_form_manual_{st.session_state.manual_form_ver}", clear_on_submit=False):
-                ca, cb = st.columns(2)
-                with ca:
-                    grade = _grade_select("1. Material Grade / Name")   # [CLAUDE FIX GR1] elenco a discesa (prima testo libero)
-                    thickness = st.number_input("2. Thickness [mm]", value=None, step=0.1)
-                    sig_yield = st.number_input("3. Yield Stress σ_yield [MPa]", value=None, step=5.0)
-                    sig_fail = st.number_input("4. Ultimate Stress σ_uts [MPa]", value=None, step=5.0)
-                    elongation = st.number_input("5. Elongation [%]", value=None, step=0.5)
-                with cb:
-                    lotto_padre = st.text_input("6. Lotto Father", value="")
-                    lotto_figlio = st.text_input("7. Component Code", value="")
-                    provider = st.text_input("8. Material Supplier", value="")
-                    coil_weight_tons = st.number_input("9. Coil Weight [TON]", value=None, step=10.0, format="%.3f")
-                    # [CLAUDE FIX W1] coil_length_mm = LARGHEZZA coil: prima "10. Coil Length [mm]"
-                    coil_length = st.number_input("10. Coil Width [mm]", value=None, step=10.0)
-                
-                uploaded_cert = st.file_uploader("Upload Test Certificate (.pdf, .png, .jpg)", type=["pdf", "png", "jpg", "jpeg"])
-                
-                if st.form_submit_button("💾 Save Batch", width="stretch"):
-                    # [CLAUDE FIX B17] controllo campi obbligatori prima di salvare
-                    new_coil_errors = _validate_new_coil(grade, thickness, sig_yield, sig_fail, elongation,
-                                                         lotto_padre, lotto_figlio, coil_weight_tons, coil_length)
-                    if new_coil_errors:
-                        st.error("❌ Coil NON salvato. Correggi i dati:\n\n- " + "\n- ".join(new_coil_errors))
-                    else:   # [CLAUDE FIX B17] salvataggio solo se i dati sono completi
-                        cert_url = None
-                        active_lotto_label = lotto_padre if lotto_padre else (lotto_figlio if lotto_figlio else "batch")
-                        if uploaded_cert is not None:
-                            cert_url = upload_certificate_to_cloud(uploaded_cert, active_lotto_label)
-
-                        coil_weight_kg_val = (coil_weight_tons * 1000.0) if coil_weight_tons else 0.0
-
-                        insert_cloud_material(
-                            grade, thickness, sig_yield, sig_fail, elongation, 
-                            lotto_padre=lotto_padre, lotto_figlio=lotto_figlio, provider=provider, 
-                            family=st.session_state.active_family,
-                            cert_path=cert_url,
-                            coil_weight=coil_weight_kg_val,
-                            coil_length_mm=coil_length
-                        )
-                        st.cache_data.clear()
-                        # [CLAUDE FIX C1] se il certificato era stato allegato ma l'upload è fallito, il coil è comunque
-                        # registrato: si mostra un avviso e NON si fa rerun (altrimenti l'errore sparirebbe subito).
-                        st.session_state.manual_form_ver += 1   # [CLAUDE FIX B17] svuota il form al prossimo caricamento
-                        if uploaded_cert is not None and not cert_url:
-                            st.warning(f"⚠️ Coil registrato con stato '{QS_LABELS[QS_PENDING]}', ma il certificato NON è stato caricato (vedi errore sopra). "
-                                       "Puoi caricarlo dopo da 'Edit Selected Batch Values'.")
-                        else:
-                            st.toast(f"✅ Batch registered into Production database with '{QS_LABELS[QS_PENDING]}' status!")   # [CLAUDE FIX B9]
-                            st.rerun()
-
-        with entry_tab2:
-            if "file_uploader_key" not in st.session_state:
-                st.session_state.file_uploader_key = 0
-
-            uploaded_file = st.file_uploader("Upload Batch Import File", type=["txt", "csv", "xlsx"], key=f"uploader_{st.session_state.file_uploader_key}")  
-            if uploaded_file is not None:
-                try:
-                    filename = uploaded_file.name.lower()
-                    if filename.endswith(".txt") or filename.endswith(".csv"):
-                        df_upload = pd.read_csv(
-                            uploaded_file, 
-                            header=None,
-                            names=["grade", "thickness", "yield_ns", "uts_ns", "elong_ns", "lotto_number", "lotto_figlio", "provider", "coil_weight_TON", "coil_length_mm"]
-                        )
-                    elif filename.endswith(".xlsx"):
-                        df_upload = pd.read_excel(uploaded_file)
-                        if "lotto_figlio" not in df_upload.columns:
-                            df_upload["lotto_figlio"] = None
-                        if "coil_weight_kg" in df_upload.columns and "coil_weight_TON" not in df_upload.columns:
-                            df_upload = df_upload.rename(columns={"coil_weight_kg": "coil_weight_TON"})
-                        # [CLAUDE FIX W1] il file Excel può usare la colonna "coil_width_mm" (nuova) o "coil_length_mm" (vecchia)
-                        if "coil_width_mm" in df_upload.columns and "coil_length_mm" not in df_upload.columns:
-                            df_upload = df_upload.rename(columns={"coil_width_mm": "coil_length_mm"})
-
-                    for col in ["grade", "lotto_number", "lotto_figlio", "provider"]:
-                        if col in df_upload.columns:
-                            df_upload[col] = df_upload[col].astype(str).str.strip()
-                            df_upload[col] = df_upload[col].apply(lambda x: None if x in ["nan", "None", ""] else x)
-
-                    # [CLAUDE FIX W1] in anteprima la colonna larghezza è mostrata come "coil_width_mm"
-                    st.dataframe(df_upload.rename(columns={"coil_length_mm": "coil_width_mm"}), width="stretch", hide_index=True)
-
-                    if st.button("Import Batches to Database", width="stretch"):
-                        success_count = 0
-                        skipped_rows = []   # [CLAUDE FIX B17] righe scartate per dati mancanti
-                        for _, r in df_upload.iterrows():
-                            try:
-                                def safe_float(val):
-                                    if pd.isna(val) or str(val).strip().lower() in ["nan", "none", ""]:
-                                        return 0.0
-                                    cleaned = ''.join(c for c in str(val) if c.isdigit() or c in '.-')
-                                    return float(cleaned) if cleaned else 0.0
-
-                                grade = str(r.get("grade", "Unknown"))
-                                thickness = safe_float(r.get("thickness", 0.0))
-                                yield_val = safe_float(r.get("yield_mpa") if "yield_mpa" in r else r.get("yield_ns", 0.0))
-                                uts_val = safe_float(r.get("uts_mpa") if "uts_mpa" in r else r.get("uts_ns", 0.0))
-                                elong_val = safe_float(r.get("elongation_pct") if "elongation_pct" in r else r.get("elong_ns", 0.0))
-                                
-                                lotto_num = r.get("lotto_number")
-                                lotto_son = r.get("lotto_figlio")
-                                provider = str(r.get("provider", ""))
-                                w_tons = safe_float(r.get("coil_weight_TON", 0.0))
-                                l_mm = safe_float(r.get("coil_length_mm", 0.0))   # [CLAUDE FIX W1] = larghezza coil [mm]
-
-                                # [CLAUDE FIX B17] stesse regole del Manual Form: le righe incomplete vengono saltate
-                                row_errors = _validate_new_coil(r.get("grade"), thickness, yield_val, uts_val, elong_val,
-                                                                lotto_num, lotto_son, w_tons, l_mm)
-                                if row_errors:
-                                    skipped_rows.append(f"Riga {int(_) + 1} (lotto {lotto_num or lotto_son or '-'}): " + "; ".join(row_errors))
-                                    continue
-                                
-                                insert_cloud_material(
-                                    grade=grade, thickness=thickness, yield_mpa=yield_val, uts_mpa=uts_val, elongation=elong_val,
-                                    lotto_padre=lotto_num, lotto_figlio=lotto_son, provider=provider,
-                                    family=st.session_state.active_family, cert_path=None,
-                                    coil_weight=w_tons * 1000.0, coil_length_mm=l_mm
-                                )
-                                success_count += 1
-                            except Exception as ex:
-                                st.error(f"Error importing row: {ex}")
-                        
-                        # [CLAUDE FIX B17] se ci sono righe scartate non si fa rerun, così l'elenco resta visibile
-                        if skipped_rows:
-                            st.warning(f"⚠️ {len(skipped_rows)} righe NON importate per dati mancanti o non validi:\n\n- " + "\n- ".join(skipped_rows))
-                        if success_count > 0:
-                            st.success(f"Successfully imported {success_count} batches!")
-                            st.cache_data.clear()
-                            if not skipped_rows:
-                                st.rerun()
-                except Exception as e:
-                    st.error(f"Error reading upload file: {e}")
 
 
 #########################################################################################################################################################
