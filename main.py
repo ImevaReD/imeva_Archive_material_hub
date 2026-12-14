@@ -2432,7 +2432,9 @@ elif st.session_state.current_page == "PROD_HUB":
     # [CLAUDE FIX UI9] linee di separazione tra i riquadri del Production Hub (richiesta utente 14/12/2026): spazio
     # sopra la linea invariato (2rem), nessuno spazio sotto (prima st.write("---"): 2rem sopra e 2rem sotto, cioè
     # molto spazio tra la linea e il titolo successivo). Sotto resta solo lo spazio standard tra gli elementi.
-    PROD_SECTION_HR = "<hr style='margin: 2rem 0 0 0;'>"
+    # [CLAUDE FIX UI9b] margine minimo sotto la linea (0.5rem = 8 px) per staccarla dal riquadro successivo
+    # (richiesta utente 14/12/2026; con UI9 era 0 e la linea risultava quasi attaccata al riquadro).
+    PROD_SECTION_HR = "<hr style='margin: 2rem 0 0.5rem 0;'>"
     # [CLAUDE FIX B7] riepilogo dell'ultimo split (con sfrido), mostrato una volta dopo il riavvio della pagina
     _split_msg = st.session_state.pop("split_last_msg", None)
     if _split_msg:
