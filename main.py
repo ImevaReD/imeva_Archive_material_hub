@@ -2626,6 +2626,12 @@ elif st.session_state.current_page == "PROD_HUB":
                         _avg = _saved_lab.get("avg", {})
                         _rows.append({"Prova": "Media", "Yield [MPa]": _avg.get("yield_mpa"), "UTS [MPa]": _avg.get("uts_mpa"), "A [%]": _avg.get("elong_pct")})
                         st.dataframe(pd.DataFrame(_rows), width="stretch", hide_index=True)
+                        # [CLAUDE FIX QV2] stato scelto a mano e motivazione (verifiche salvate dopo QV2)
+                        if _saved_lab.get("manual_override"):
+                            st.caption(f"✋ Stato scelto manualmente (proposta del calcolo: {_qs_label(_saved_lab.get('proposed_result'))}). "
+                                       f"Motivazione: {_saved_lab.get('reason') or '-'}")
+                        elif _saved_lab.get("reason"):
+                            st.caption(f"Stato come proposto dal calcolo. Motivazione: {_saved_lab.get('reason')}")
                         st.caption("Compilando di nuovo il form, questa verifica viene sostituita.")
                 with st.form(key=f"quality_verification_form_{selected_qv_id}"):
                     # [CLAUDE FIX C] "\\sigma" (prima "\sigma": avviso Python "invalid escape sequence")
@@ -2719,9 +2725,14 @@ elif st.session_state.current_page == "PROD_HUB":
                                 result_kind, result_msg = "error", (f"**{QS_LABELS[QS_REJECTED]}** — sotto il minimo accettato: "
                                                                     f"{', '.join(_qv_fail)}.  \n{detail_txt}")   # [CLAUDE FIX QV1]
                             
-                            # --- SAVE STATUS TO DATABASE INSTANTLY ---
-                            # [CLAUDE FIX A6] Oltre allo stato vengono salvate le 3 prove, le medie, i riferimenti del
-                            # certificato, le tolleranze usate e la data della verifica (prima venivano perse).
+                            # [CLAUDE FIX QV2] -----------------------------------------------------------------------
+                            # Stato deciso dall'utente (richiesta 14/12/2026). Prima lo stato calcolato qui sopra veniva
+                            # salvato SUBITO nel database. Ora il calcolo PROPONE lo stato e NON salva: prove, medie, esito
+                            # proposto e dettaglio restano in sessione (qv_pending); sotto il form compaiono i pulsanti
+                            # Verificato / Verificato con riserva / Non conforme e solo il clic su uno di questi salva
+                            # (blocco QV2 dopo il form). La regola di calcolo della proposta (B1/B2/QV1) non cambia.
+                            # [CLAUDE FIX A6] con lo stato vengono salvate le 3 prove, le medie, i riferimenti del
+                            # certificato e le tolleranze usate (esito, scelta, motivazione e data aggiunti al salvataggio).
                             lab_tests_payload = {
                                 "tests": [
                                     {"yield_mpa": float(t1_y), "uts_mpa": float(t1_u), "elong_pct": float(t1_e)},
@@ -2732,9 +2743,54 @@ elif st.session_state.current_page == "PROD_HUB":
                                 "cert_ref": {"yield_mpa": ref_y, "uts_mpa": ref_u, "elong_pct": ref_e},
                                 "allowance": {"stress_mpa": stress_allowance_mpa, "elong_pct": elong_allowance_pct,
                                               "elong_mode": "relative", "elong_min_pct": round(effective_ref_e, 2)},   # [CLAUDE FIX B1b]
-                                "result": new_status_val,
-                                "date": time.strftime("%Y-%m-%d %H:%M"),
                             }
+                            st.session_state["qv_pending"] = {
+                                "id": int(selected_qv_id), "proposed": new_status_val, "kind": result_kind,
+                                "msg": result_msg, "detail": detail_txt, "payload": lab_tests_payload,
+                                "avg": (float(avg_y), float(avg_u), float(avg_e)),
+                            }
+                            st.session_state.pop(f"qv_reason_{selected_qv_id}", None)   # motivazione vuota a ogni nuovo calcolo
+                            # [END CLAUDE FIX QV2] -------------------------------------------------------------------
+                        
+                # [CLAUDE FIX QV2] scelta dello stato da parte dell'utente -------------------------------------------
+                # Dopo "Calculate Averages & Evaluate Status": esito proposto (non salvato) + tre pulsanti di scelta.
+                # Il pulsante dello stato proposto è evidenziato e marcato "(proposto)". Se lo stato scelto è diverso da
+                # quello proposto la motivazione è obbligatoria. Nel database (lab_tensile_json) vengono salvati lo stato
+                # scelto ("result"), quello proposto ("proposed_result"), "manual_override" e "reason".
+                # Coil senza valori di certificato: la verifica resta bloccata (B2), i pulsanti non compaiono.
+                _qv_pend = st.session_state.get("qv_pending")
+                if _qv_pend and _qv_pend.get("id") == int(selected_qv_id) and cert_values_ok:
+                    _qv_prop = _qv_pend["proposed"]
+                    {"success": st.success, "info": st.info, "error": st.error}[_qv_pend["kind"]](
+                        "**Esito proposto dal calcolo (non ancora salvato):**  \n" + _qv_pend["msg"])
+                    st.markdown("**Decidi lo stato del coil** (verrà salvato insieme alle 3 prove):")
+                    qv_reason = st.text_input(
+                        "Motivazione (obbligatoria se scegli uno stato diverso da quello proposto)",
+                        key=f"qv_reason_{selected_qv_id}",
+                        placeholder="es. A% del certificato misurato su A80, prova interna su A50")
+                    _qv_choice = None
+                    for _qv_col, _qv_code in zip(st.columns(3), (QS_VERIFIED, QS_CONDITIONAL, QS_REJECTED)):
+                        _qv_btn_label = QS_LABELS[_qv_code] + (" (proposto)" if _qv_code == _qv_prop else "")
+                        with _qv_col:
+                            if st.button(_qv_btn_label, key=f"qv_choose_{_qv_code}_{selected_qv_id}", width="stretch",
+                                         type="primary" if _qv_code == _qv_prop else "secondary"):
+                                _qv_choice = _qv_code
+                    if st.button("Annulla (non salvare)", key=f"qv_cancel_{selected_qv_id}"):
+                        st.session_state.pop("qv_pending", None)
+                        st.rerun()
+                    if _qv_choice is not None:
+                        _qv_reason = (qv_reason or "").strip()
+                        _qv_override = _qv_choice != _qv_prop
+                        if _qv_override and not _qv_reason:
+                            st.error("Hai scelto uno stato diverso da quello proposto dal calcolo: scrivi la motivazione "
+                                     "e premi di nuovo il pulsante. Nulla è stato salvato.")
+                        else:
+                            _qv_payload = dict(_qv_pend["payload"])
+                            _qv_payload.update({
+                                "result": _qv_choice, "proposed_result": _qv_prop, "manual_override": _qv_override,
+                                "reason": _qv_reason, "date": time.strftime("%Y-%m-%d %H:%M"),
+                            })
+                            _qv_avg_y, _qv_avg_u, _qv_avg_e = _qv_pend["avg"]
                             with conn.session as s:
                                 s.execute(
                                     text("""
@@ -2748,21 +2804,28 @@ elif st.session_state.current_page == "PROD_HUB":
                                         WHERE id = :id
                                     """),
                                     {
-                                        "qstat": new_status_val, "lab_json": json.dumps(lab_tests_payload),
-                                        "avg_y": float(avg_y), "avg_u": float(avg_u), "avg_e": float(avg_e),
+                                        "qstat": _qv_choice, "lab_json": json.dumps(_qv_payload),
+                                        "avg_y": _qv_avg_y, "avg_u": _qv_avg_u, "avg_e": _qv_avg_e,
                                         "id": int(selected_qv_id)
                                     }
                                 )
                                 s.commit()
-                            
-                            # [CLAUDE FIX A5] Prima l'esito (success/info/error) spariva subito per lo st.rerun().
-                            # Ora viene salvato in sessione e mostrato sopra il form dopo il ricaricamento.
-                            st.session_state["qv_last_result"] = (int(selected_qv_id), result_kind, result_msg)
-                            st.toast(f"Status updated to '{new_status_val}' in database!", icon="💾")
-                            st.cache_data.clear()
+                            _qv_saved_msg = f"**Stato salvato: {QS_LABELS[_qv_choice]}**"
+                            if _qv_override:
+                                _qv_saved_msg += (f" — scelta manuale (proposta del calcolo: {QS_LABELS[_qv_prop]}).  \n"
+                                                  f"Motivazione: {_qv_reason}")
+                            elif _qv_reason:
+                                _qv_saved_msg += f" — come proposto dal calcolo.  \nMotivazione: {_qv_reason}"
+                            else:
+                                _qv_saved_msg += " — come proposto dal calcolo."
+                            _qv_saved_msg += "  \n" + _qv_pend["detail"]
+                            _qv_kind = {QS_VERIFIED: "success", QS_CONDITIONAL: "info", QS_REJECTED: "error"}[_qv_choice]
+                            st.session_state["qv_last_result"] = (int(selected_qv_id), _qv_kind, _qv_saved_msg)   # [CLAUDE FIX A5]
+                            st.session_state.pop("qv_pending", None)
+                            st.toast(f"Stato salvato: {QS_LABELS[_qv_choice]}", icon="💾")
                             st.rerun()
-                            # [END CLAUDE FIX A5] -----------------------------------------------------------------------
-                        
+                # [END CLAUDE FIX QV2] ----------------------------------------------------------------------------------
+
         else:
             st.info("No batches available for quality verification.")
     st.write("---")
