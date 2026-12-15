@@ -2777,6 +2777,17 @@ elif st.session_state.current_page == "PROD_HUB":
                 return ['background-color: #ffebee'] * len(row)
             return [''] * len(row)
         styled_df = table_display_view.style.apply(highlight_low_stock, axis=1)
+        # [CLAUDE FIX UI10] numeri della tabella con 2 decimali (richiesta utente 15/12/2026): prima comparivano con 6
+        # decimali (es. 3.000000). Solo formato a video: i valori nel database e quelli usati da Actions & Edits
+        # (dropdown_options_df) restano completi. Celle vuote -> "-".
+        def _fmt_2dec(v):
+            try:
+                return "-" if v is None or pd.isna(v) else f"{float(v):.2f}"
+            except (TypeError, ValueError):
+                return str(v)
+        _two_dec_cols = ["thickness", "yield_mpa", "uts_mpa", "elongation_pct", "Remaining Weight [TON]", "Width [mm]"]
+        styled_df = styled_df.format({c: _fmt_2dec for c in _two_dec_cols if c in table_display_view.columns})
+        # [END CLAUDE FIX UI10] ------------------------------------------------------------------------------------
         st.dataframe(styled_df, width="stretch", hide_index=True)
     else:
         st.info("No production batches in database queue.")
