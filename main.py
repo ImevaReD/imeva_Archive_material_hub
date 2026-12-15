@@ -92,7 +92,7 @@ def _render_split_form(selected_row, db_id, key_prefix=""):
     _lf = str(selected_row.get('lotto_number') or "").strip() if pd.notna(selected_row.get('lotto_number')) else ""
     base_lotto = _cc or _lf
 
-    st.info(f"Available to split: **{current_w_tons:.3f} TON** / Width **{current_l:.2f} mm**")   # [CLAUDE FIX W1]
+    st.info(f"Available to split: **{current_w_tons:.2f} TON** / Width **{current_l:.2f} mm**")   # [CLAUDE FIX W1]; [CLAUDE FIX UI12] peso con 2 decimali (prima 3)
     # [CLAUDE FIX A3] split consentito solo per coil verificati
     split_ok, split_msg = _rd_gate(selected_row.get("quality_status"))
     if not split_ok:
@@ -118,7 +118,7 @@ def _render_split_form(selected_row, db_id, key_prefix=""):
                 c_weight_kg = c_length * weight_per_mm_kg
                 c_weight_tons = c_weight_kg / 1000.0
                 st.write(f"Weight {i+1} [TON]")
-                st.metric(label="Peso", value=f"{c_weight_tons:.3f} TON", label_visibility="collapsed")   # [CLAUDE FIX C] etichetta vuota non più ammessa
+                st.metric(label="Peso", value=f"{c_weight_tons:.2f} TON", label_visibility="collapsed")   # [CLAUDE FIX C] etichetta vuota non più ammessa; [CLAUDE FIX UI12] 2 decimali (prima 3)
 
             children_inputs.append({"lotto": c_lotto, "weight": c_weight_kg, "length": c_length})
             st.write("---")
@@ -173,7 +173,7 @@ def _render_edit_form(selected_row, db_id, key_prefix=""):
 
         db_weight_kg = _safe_num(selected_row.get("coil_weight_kg"))   # [CLAUDE FIX B3] valore sicuro (NULL -> 0)
         initial_weight_tons = db_weight_kg / 1000.0 if db_weight_kg else 0.0
-        new_weight_tons = st.number_input("Coil Weight [TON]", value=initial_weight_tons, step=1.0, format="%.3f")
+        new_weight_tons = st.number_input("Coil Weight [TON]", value=initial_weight_tons, step=1.0, format="%.2f")   # [CLAUDE FIX UI12] peso con 2 decimali (prima %.3f)
         # [CLAUDE FIX W1] coil_length_mm = LARGHEZZA coil: prima "Coil Length [mm]"
         new_length = st.number_input("Coil Width [mm]", value=_safe_num(selected_row.get("coil_length_mm")), step=10.0)
 
@@ -1915,7 +1915,7 @@ elif st.session_state.current_page == "RD_DECK":
                 location_badge = "🔬 In R&D" if info.get("in_rd") else "🏭 In Produzione"
                 st.markdown(
                     f"**Status:** {_qs_label(info.get('quality_status'))} | {location_badge} | **Cert vs EN:** {status_badge} | "
-                    f"{inv_badge} | **Stock:** {rem_weight/1000.0:.1f} TON / W {rem_len:.1f} mm"   # [CLAUDE FIX W1] W = larghezza
+                    f"{inv_badge} | **Stock:** {rem_weight/1000.0:.2f} TON / W {rem_len:.1f} mm"   # [CLAUDE FIX W1] W = larghezza; [CLAUDE FIX UI12] peso con 2 decimali (prima 1)
                 )
                 
                 # [CLAUDE FIX UI1] Layout card (richiesta utente 01/12/2026): a sinistra il titolo su due righe, a destra
@@ -2124,9 +2124,10 @@ elif st.session_state.current_page == "RD_DECK":
 
             rd_notes_val = mat_info.get("rd_notes")
 
+            # [CLAUDE FIX UI12] pesi "Remaining Stock" e "Original Baseline" con 2 decimali (prima 3), come nel resto dell'app
             st.markdown(f"""
-            **Remaining Stock:** **{curr_rem_w/ 1000.0:.3f} TON** / Width **{curr_rem_l:.1f} mm**  
-            *(Original Baseline: {init_w / 1000.0:.3f} TON / Width {init_l:.1f} mm)*  
+            **Remaining Stock:** **{curr_rem_w/ 1000.0:.2f} TON** / Width **{curr_rem_l:.1f} mm**  
+            *(Original Baseline: {init_w / 1000.0:.2f} TON / Width {init_l:.1f} mm)*  
             📝**Notes / Log History:** {rd_notes_val if rd_notes_val else "No cuts logged yet."}
             """)
 
@@ -2134,7 +2135,7 @@ elif st.session_state.current_page == "RD_DECK":
                 # [CLAUDE FIX W1] Rimosso il campo "Length Used [mm]": il campo dimensionale del coil è la LARGHEZZA,
                 # che non diminuisce quando si consuma materiale (si consuma lunghezza di nastro = peso).
                 # Si scala quindi solo il peso; la larghezza resta invariata (length_consumed = 0).
-                weight_consumed_ton = st.number_input("Weight Used [TON]", value=0.0, step=0.1, format="%.3f")
+                weight_consumed_ton = st.number_input("Weight Used [TON]", value=0.0, step=0.1, format="%.2f")   # [CLAUDE FIX UI12] peso con 2 decimali (prima %.3f)
                 length_consumed = 0.0
                 
                 usage_notes = st.text_input("Usage Purpose / Notes", value="")
@@ -2482,8 +2483,10 @@ elif st.session_state.current_page == "PROD_HUB":
         # [CLAUDE FIX B4] Costruzione con list comprehension invece di DataFrame.apply(axis=1):
         # con il nuovo filtro il Warehouse può restare vuoto (es. tutti i coil in R&D) e apply() su un
         # DataFrame vuoto restituisce un DataFrame, che non può essere assegnato a una colonna (errore).
+        # [CLAUDE FIX UI11] peso dei coil con 2 decimali sia nel riepilogo della card ("Weight: … t", prima 3 decimali)
+        # sia nel riquadro "LOTTO & ID DETAILS" (prima 1 decimale): stessi valori, come in tabella (UI10) e nel database (DB1).
         temp_storage_df['lot_detail'] = [
-            f"<b>ID #{row['seq_id']}</b> : {row['active_lot']} <i>({row['calc_weight_kg']/1000.0:.1f} t, W {row.get('calc_length_mm', 0):.0f} mm)</i>"   # [CLAUDE FIX W1] W = larghezza
+            f"<b>ID #{row['seq_id']}</b> : {row['active_lot']} <i>({row['calc_weight_kg']/1000.0:.2f} t, W {row.get('calc_length_mm', 0):.0f} mm)</i>"   # [CLAUDE FIX W1] W = larghezza; [CLAUDE FIX UI11] peso con 2 decimali (prima .1f)
             for _, row in temp_storage_df.iterrows()
         ]
         
@@ -2547,7 +2550,7 @@ elif st.session_state.current_page == "PROD_HUB":
 {coil_icons_html}
 </div>
 <div style="font-size: 13px; color: #333; margin-bottom: 8px;">
-<b>Coils:</b> <span style="color: {'#ff4b4b' if count < 2 else '#1f77b4'}; font-weight: bold;">{count}</span> | <b>Weight:</b> <span style="color: {border_color}; font-weight: bold;">{tot_w_tons:.3f} t</span>
+<b>Coils:</b> <span style="color: {'#ff4b4b' if count < 2 else '#1f77b4'}; font-weight: bold;">{count}</span> | <b>Weight:</b> <span style="color: {border_color}; font-weight: bold;">{tot_w_tons:.2f} t</span>
 </div>
 <div style="font-size: 12px; color: #111; line-height: 1.6; height: 90px; box-sizing: border-box; overflow-y: auto; background: rgba(255,255,255,0.85); padding: 8px; border-radius: 6px; border: 1px solid #ddd;">
 <b style="color: #000; font-size: 12px;">LOTTO & ID DETAILS:</b><br/>{lots_list}
@@ -2597,7 +2600,7 @@ elif st.session_state.current_page == "PROD_HUB":
                     lotto_padre = st.text_input("6. Lotto Father", value="")
                     lotto_figlio = st.text_input("7. Component Code", value="")
                     provider = st.text_input("8. Material Supplier", value="")
-                    coil_weight_tons = st.number_input("9. Coil Weight [TON]", value=None, step=10.0, format="%.3f")
+                    coil_weight_tons = st.number_input("9. Coil Weight [TON]", value=None, step=10.0, format="%.2f")   # [CLAUDE FIX UI12] peso con 2 decimali (prima %.3f)
                     # [CLAUDE FIX W1] coil_length_mm = LARGHEZZA coil: prima "10. Coil Length [mm]"
                     coil_length = st.number_input("10. Coil Width [mm]", value=None, step=10.0)
                 
