@@ -90,3 +90,16 @@ ALTER TABLE materials
     ADD COLUMN IF NOT EXISTS lab_uts_avg_mpa NUMERIC,
     ADD COLUMN IF NOT EXISTS lab_elong_avg_pct NUMERIC,
     ADD COLUMN IF NOT EXISTS lab_test_date TIMESTAMPTZ;
+
+-- [CLAUDE FIX DB1] valori della tabella dei coil con esattamente 2 decimali (il database arrotonda da solo ogni
+-- valore salvato). Prima: thickness / yield_mpa / uts_mpa / elongation_pct REAL, peso e larghezza NUMERIC senza
+-- limite di decimali. Conversione dei dati esistenti: DB1_colonne_2_decimali.sql
+ALTER TABLE materials
+    ALTER COLUMN thickness              TYPE NUMERIC(8,2)  USING ROUND(thickness::numeric, 2),
+    ALTER COLUMN yield_mpa              TYPE NUMERIC(8,2)  USING ROUND(yield_mpa::numeric, 2),
+    ALTER COLUMN uts_mpa                TYPE NUMERIC(8,2)  USING ROUND(uts_mpa::numeric, 2),
+    ALTER COLUMN elongation_pct         TYPE NUMERIC(6,2)  USING ROUND(elongation_pct::numeric, 2),
+    ALTER COLUMN coil_weight_kg         TYPE NUMERIC(12,2) USING ROUND(coil_weight_kg::numeric, 2),
+    ALTER COLUMN coil_length_mm         TYPE NUMERIC(10,2) USING ROUND(coil_length_mm::numeric, 2),
+    ALTER COLUMN rd_remaining_weight_kg TYPE NUMERIC(12,2) USING ROUND(rd_remaining_weight_kg::numeric, 2),
+    ALTER COLUMN rd_remaining_length_mm TYPE NUMERIC(10,2) USING ROUND(rd_remaining_length_mm::numeric, 2);
