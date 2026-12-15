@@ -1239,6 +1239,34 @@ def _grade_select(label, current="", key=None):
     return choice or ""
 # [END CLAUDE FIX GR1] ---------------------------------------------------------------------------------------------
 
+# [CLAUDE FIX COMP5] -----------------------------------------------------------------------------------------------
+# Regole dei componenti (Area Components Warehouse), decise dall'utente 15/12/2026, valide OVUNQUE (Manual Form,
+# tabella, import .txt):
+#   - "Codice": salvato sempre in MAIUSCOLO (qualsiasi carattere ammesso; spazi iniziali/finali tolti).
+#     Streamlit non può trasformare le lettere mentre si scrive: la conversione avviene al salvataggio.
+#   - "Quantity": obbligatoria, numero INTERO >= 1 (niente decimali). Nel database la colonna resta di testo:
+#     viene scritto sempre l'intero (es. "12").
+COMP_QTY_MIN = 1
+
+def _comp_codice(v):
+    """Codice del componente in maiuscolo ('' se vuoto)."""
+    if v is None or (isinstance(v, float) and np.isnan(v)):
+        return ""
+    return str(v).strip().upper()
+
+def _comp_qty(v):
+    """Quantità come intero >= COMP_QTY_MIN; None se vuota, non numerica, con decimali o minore del minimo."""
+    try:
+        if v is None or (isinstance(v, float) and np.isnan(v)) or str(v).strip() == "":
+            return None
+        f = float(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+    if not f.is_integer() or f < COMP_QTY_MIN:
+        return None
+    return int(f)
+# [END CLAUDE FIX COMP5] -------------------------------------------------------------------------------------------
+
 
 def get_en_limits(grade, thickness):
     """Restituisce (limiti, motivo). limiti = {"norma","grado","min_yield","min_uts","max_uts","verificare"};
@@ -3237,6 +3265,9 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
             " padding: 1rem; margin-bottom: 1rem; overflow: hidden;"
             " animation: compMsgFade 5s ease-in forwards;'>"
             f"✅ {html.escape(_comp_msg)}</div>", unsafe_allow_html=True)
+    _comp_skip = st.session_state.pop("comp_import_skipped", None)   # [CLAUDE FIX COMP5] righe .txt non importate
+    if _comp_skip:
+        st.warning(f"⚠️ {len(_comp_skip)} righe del file .txt NON importate:\n\n- " + "\n- ".join(_comp_skip))
     if comp_pending:
         st.warning("✏️ There are unsaved changes in the table: click 'Save Changes to Database' to save them.")
     else:
@@ -3246,6 +3277,10 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
     if not comp_df.empty:
         comp_df = comp_df.reset_index(drop=True)
         comp_df.insert(0, "No.", (comp_df.index + 1).astype(str))
+        # [CLAUDE FIX COMP5] Quantity mostrata come numero intero (nel database è testo): valori non validi -> cella vuota,
+        # da correggere prima di salvare.
+        if "quantity" in comp_df.columns:
+            comp_df["quantity"] = pd.array([_comp_qty(q) for q in comp_df["quantity"]], dtype="Int64")
         edited_comp_df = st.data_editor(
             comp_df,
             column_order=["No.", "grade", "lotto_number", "codice", "description", "quantity", "rd_notes"],
@@ -3264,7 +3299,8 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
                 "lotto_number": "Lotto Padre",
                 "codice": "Codice",
                 "description": "Description",
-                "quantity": "Quantity",
+                # [CLAUDE FIX COMP5] intero >= 1, obbligatorio (prima testo libero)
+                "quantity": st.column_config.NumberColumn("Quantity", min_value=COMP_QTY_MIN, step=1, format="%d", required=True),
                 "rd_notes": "Note"
             },
             hide_index=True,
@@ -3272,62 +3308,70 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
             key=comp_editor_key   # [CLAUDE FIX COMP1] chiave con versione (prima "comp_data_editor")
         )
         if st.button("💾 Save Changes to Database", type="primary", disabled=not comp_pending):   # [CLAUDE FIX COMP1]
-            with conn.session as s:
-                current_ui_ids = []
-                for _, row in edited_comp_df.iterrows():
-                    row_id = row.get('id')
-                    if pd.notna(row_id):
-                        current_ui_ids.append(int(row_id))
+            # [CLAUDE FIX COMP5] controllo della Quantity di tutte le righe prima di salvare: se una riga non è valida
+            # non si salva nulla e si indicano le righe da correggere.
+            _bad_rows = [f"riga {i + 1} ({_comp_codice(r.get('codice')) or 'senza codice'})"
+                         for i, (_, r) in enumerate(edited_comp_df.iterrows()) if _comp_qty(r.get('quantity')) is None]
+            if _bad_rows:
+                st.error(f"Quantity mancante o non valida (serve un numero intero ≥ {COMP_QTY_MIN}): " + ", ".join(_bad_rows)
+                         + ". Nessuna modifica salvata.")
+            else:
+                with conn.session as s:
+                    current_ui_ids = []
+                    for _, row in edited_comp_df.iterrows():
+                        row_id = row.get('id')
+                        if pd.notna(row_id):
+                            current_ui_ids.append(int(row_id))
+                            s.execute(
+                                text("""
+                                    UPDATE materials 
+                                    SET grade = :grade, 
+                                        lotto_number = :lotto_number, 
+                                        codice = :codice, 
+                                        description = :description, 
+                                        quantity = :quantity, 
+                                        rd_notes = :rd_notes
+                                    WHERE id = :id
+                                """),
+                                {
+                                    "grade": row.get('grade'),
+                                    "lotto_number": row.get('lotto_number'),
+                                    "codice": _comp_codice(row.get('codice')),   # [CLAUDE FIX COMP5] maiuscolo
+                                    "description": row.get('description'),
+                                    "quantity": str(_comp_qty(row.get('quantity'))),   # [CLAUDE FIX COMP5] intero
+                                    "rd_notes": row.get('rd_notes'),
+                                    "id": row_id
+                                }
+                            )
+                        else:
+                            s.execute(
+                                text("""
+                                    INSERT INTO materials (family, hub_section, grade, lotto_number, codice, description, quantity, rd_notes)
+                                    VALUES (:family, :hub_section, :grade, :lotto_number, :codice, :description, :quantity, :rd_notes)
+                                """),
+                                {
+                                    "family": st.session_state.active_family,
+                                    "hub_section": LOC_COMP,   # [CLAUDE FIX HOME4] prima "CRUSH"
+                                    "grade": row.get('grade'),
+                                    "lotto_number": row.get('lotto_number'),
+                                    "codice": _comp_codice(row.get('codice')),   # [CLAUDE FIX COMP5] maiuscolo
+                                    "description": row.get('description'),
+                                    "quantity": str(_comp_qty(row.get('quantity'))),   # [CLAUDE FIX COMP5] intero
+                                    "rd_notes": row.get('rd_notes')
+                                }
+                            )
+                    original_ids = comp_df['id'].dropna().astype(int).tolist()
+                    deleted_ids = [rid for rid in original_ids if rid not in current_ui_ids]
+                    for del_id in deleted_ids:
                         s.execute(
-                            text("""
-                                UPDATE materials 
-                                SET grade = :grade, 
-                                    lotto_number = :lotto_number, 
-                                    codice = :codice, 
-                                    description = :description, 
-                                    quantity = :quantity, 
-                                    rd_notes = :rd_notes
-                                WHERE id = :id
-                            """),
-                            {
-                                "grade": row.get('grade'),
-                                "lotto_number": row.get('lotto_number'),
-                                "codice": row.get('codice'),
-                                "description": row.get('description'),
-                                "quantity": row.get('quantity'),
-                                "rd_notes": row.get('rd_notes'),
-                                "id": row_id
-                            }
+                            text("DELETE FROM materials WHERE id = :id"),
+                            {"id": del_id}
                         )
-                    else:
-                        s.execute(
-                            text("""
-                                INSERT INTO materials (family, hub_section, grade, lotto_number, codice, description, quantity, rd_notes)
-                                VALUES (:family, :hub_section, :grade, :lotto_number, :codice, :description, :quantity, :rd_notes)
-                            """),
-                            {
-                                "family": st.session_state.active_family,
-                                "hub_section": LOC_COMP,   # [CLAUDE FIX HOME4] prima "CRUSH"
-                                "grade": row.get('grade'),
-                                "lotto_number": row.get('lotto_number'),
-                                "codice": row.get('codice'),
-                                "description": row.get('description'),
-                                "quantity": row.get('quantity'),
-                                "rd_notes": row.get('rd_notes')
-                            }
-                        )
-                original_ids = comp_df['id'].dropna().astype(int).tolist()
-                deleted_ids = [rid for rid in original_ids if rid not in current_ui_ids]
-                for del_id in deleted_ids:
-                    s.execute(
-                        text("DELETE FROM materials WHERE id = :id"),
-                        {"id": del_id}
-                    )
-                s.commit()
-            # [CLAUDE FIX COMP1] messaggio mostrato dopo il riavvio; nuova versione della tabella (nessuna modifica in sospeso)
-            st.session_state["comp_last_msg"] = "Components Warehouse data updated and deletions synchronized successfully!"   # [CLAUDE FIX HOME3] prima "Area Crush data updated..."
-            st.session_state["comp_editor_ver"] += 1
-            st.rerun()
+                    s.commit()
+                # [CLAUDE FIX COMP1] messaggio mostrato dopo il riavvio; nuova versione della tabella (nessuna modifica in sospeso)
+                st.session_state["comp_last_msg"] = "Components Warehouse data updated and deletions synchronized successfully!"   # [CLAUDE FIX HOME3] prima "Area Crush data updated..."
+                st.session_state["comp_editor_ver"] += 1
+                st.rerun()
     else:
         st.warning("No component records found for this family.")   # [CLAUDE FIX HOME3] prima "No crush records..."
     st.write("---")
@@ -3346,8 +3390,10 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
             c1, c2 = st.columns(2)
             with c1:
                 g_in = _grade_select("Grade", key=f"comp_g_{cfv}")   # [CLAUDE FIX COMP3] prima st.text_input("Grade")
-                cod_in = st.text_input("Codice", key=f"comp_cod_{cfv}")
-                qty_in = st.text_input("Quantity", key=f"comp_qty_{cfv}")
+                # [CLAUDE FIX COMP5] Codice salvato in maiuscolo; Quantity intera >= 1 e obbligatoria (prima testo libero)
+                cod_in = st.text_input("Codice", key=f"comp_cod_{cfv}", help="Salvato sempre in MAIUSCOLO.")
+                qty_in = st.number_input("Quantity", min_value=COMP_QTY_MIN, value=None, step=1, format="%d",
+                                         key=f"comp_qty_{cfv}", placeholder=f"intero ≥ {COMP_QTY_MIN}")
             with c2: 
                 lp_in = st.text_input("Lotto Padre", key=f"comp_lp_{cfv}")
                 desc_in = st.text_input("Description", key=f"comp_desc_{cfv}")
@@ -3356,6 +3402,8 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
             comp_submit = st.form_submit_button("Add Component Record")   # [CLAUDE FIX HOME3] prima "Add Crush Record"
             if comp_submit and not g_in:
                 st.error(f"Grade mancante: scegli un acciaio dall'elenco oppure scrivi il nome nel campo '{GRADE_OTHER}'.")
+            elif comp_submit and _comp_qty(qty_in) is None:   # [CLAUDE FIX COMP5] Quantity obbligatoria
+                st.error(f"Quantity mancante: inserisci un numero intero ≥ {COMP_QTY_MIN}.")
             elif comp_submit:
                 # [END CLAUDE FIX COMP3] -------------------------------------------------------------------------------
                 with conn.session as s:
@@ -3369,9 +3417,9 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
                             "hub_section": LOC_COMP,   # [CLAUDE FIX HOME4] prima "CRUSH"
                             "grade": g_in,
                             "lotto_number": lp_in,
-                            "codice": cod_in,
+                            "codice": _comp_codice(cod_in),   # [CLAUDE FIX COMP5] maiuscolo
                             "description": desc_in,
-                            "quantity": qty_in,
+                            "quantity": str(_comp_qty(qty_in)),   # [CLAUDE FIX COMP5] intero
                             "rd_notes": note_in
                         }
                     )
@@ -3394,29 +3442,40 @@ elif st.session_state.current_page == "COMP_WAREHOUSE":
             content = txt_file.getvalue().decode("utf-8")
             st.text_area("File Content Preview", content, height=120)
             if st.button("Import .txt to Components Warehouse"):   # [CLAUDE FIX HOME3] prima "Import .txt to Crush Database"
+                # [CLAUDE FIX COMP5] codice in maiuscolo; righe con Quantity non intera / < 1 / mancante NON importate
+                # ed elencate dopo l'import (prima venivano importate così com'erano). Righe con meno di 5 campi:
+                # saltate come prima, ora anche elencate.
+                _txt_skipped, _txt_ok = [], 0
                 with conn.session as s:
-                    for line in content.splitlines():
+                    for _ln, line in enumerate(content.splitlines(), start=1):
                         if line.strip():
                             parts = line.split(",")
-                            if len(parts) >= 5:
-                                s.execute(
-                                    text("""
-                                        INSERT INTO materials (family, hub_section, grade, lotto_number,  codice, description, quantity, rd_notes)
-                                        VALUES (:family, :hub_section, :grade, :lotto_number, :codice, :description, :quantity, :rd_notes)
-                                    """),
-                                    {
-                                        "family": st.session_state.active_family,
-                                        "hub_section": LOC_COMP,   # [CLAUDE FIX HOME4] prima "CRUSH"
-                                        "grade": parts[0].strip(),
-                                        "lotto_number": parts[1].strip(),
-                                        "codice": parts[2].strip(),
-                                        "description": parts[3].strip(),
-                                        "quantity": parts[4].strip(),
-                                        "rd_notes": parts[5].strip() if len(parts) > 5 else ""
-                                    }
-                                )
+                            if len(parts) < 5:
+                                _txt_skipped.append(f"riga {_ln}: meno di 5 campi")
+                                continue
+                            if _comp_qty(parts[4]) is None:
+                                _txt_skipped.append(f"riga {_ln} ({parts[2].strip().upper() or 'senza codice'}): Quantity '{parts[4].strip()}' non valida")
+                                continue
+                            _txt_ok += 1
+                            s.execute(
+                                text("""
+                                    INSERT INTO materials (family, hub_section, grade, lotto_number,  codice, description, quantity, rd_notes)
+                                    VALUES (:family, :hub_section, :grade, :lotto_number, :codice, :description, :quantity, :rd_notes)
+                                """),
+                                {
+                                    "family": st.session_state.active_family,
+                                    "hub_section": LOC_COMP,   # [CLAUDE FIX HOME4] prima "CRUSH"
+                                    "grade": parts[0].strip(),
+                                    "lotto_number": parts[1].strip(),
+                                    "codice": _comp_codice(parts[2]),   # [CLAUDE FIX COMP5] maiuscolo
+                                    "description": parts[3].strip(),
+                                    "quantity": str(_comp_qty(parts[4])),   # [CLAUDE FIX COMP5] intero
+                                    "rd_notes": parts[5].strip() if len(parts) > 5 else ""
+                                }
+                            )
                     s.commit()      
                 st.session_state["uploader_reset_counter"] += 1
-                st.session_state["comp_last_msg"] = "TXT file successfully imported into Area Components Warehouse!"   # [CLAUDE FIX HOME3] prima "...into Area Crush!"; [COMP1]
+                st.session_state["comp_last_msg"] = f"TXT file imported into Area Components Warehouse: {_txt_ok} righe importate."   # [CLAUDE FIX HOME3] prima "...into Area Crush!"; [COMP1]; [COMP5] numero di righe
+                st.session_state["comp_import_skipped"] = _txt_skipped   # [CLAUDE FIX COMP5] mostrate dopo il riavvio
                 st.session_state["comp_editor_ver"] = st.session_state.get("comp_editor_ver", 0) + 1   # [CLAUDE FIX COMP1]
                 st.rerun()
